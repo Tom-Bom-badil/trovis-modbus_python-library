@@ -298,3 +298,151 @@ async def test_global_glt_status_is_derived_from_present_circuits(
     await trovis.async_update()
     trovis.rk1._bits["mode_control_autonomous"] = None
     assert trovis.any_operating_mode_glt_active is None
+
+
+@pytest.mark.parametrize(
+    ("model", "circuit_name", "active_pdu", "command_pdu", "ownership_pdu"),
+    [
+        (5573, "rk1", 73, 105, 88),
+        (5578, "rk1", 73, 105, 88),
+        (5578, "rk2", 74, 107, 90),
+        (5578, "rk3", 75, 109, 92),
+        (5578, "rk4", 76, 111, 94),
+    ],
+)
+async def test_autark_release_without_active_mode(
+    trovis: Trovis557x,
+    unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+    model: int,
+    circuit_name: str,
+    active_pdu: int,
+    command_pdu: int,
+    ownership_pdu: int,
+) -> None:
+    """Excluded effective-mode HRs do not prevent ownership release."""
+    device = Trovis557x(
+        unit,
+        model=model,
+        firmware_reference=212 if model == 5573 else 263,
+        excluded_registers={73, 74, 75, 76},
+    )
+    circuit = getattr(device, circuit_name)
+    assert not circuit.is_field_readable("active_mode")
+    assert circuit.is_field_readable("mode")
+    assert circuit.is_field_readable("mode_control_autonomous")
+    unit.holding[command_pdu] = int(OperatingMode.NIGHT)
+    unit.coil[ownership_pdu] = False
+    unit.fail_read(active_pdu, ModbusTimeoutError("excluded effective mode"))
+
+    coil_writes: list[tuple[int, bool]] = []
+    register_writes: list[int] = []
+    original_write_coil = unit.write_coil
+    original_write_register = unit.write_register
+
+    async def track_coil_write(address: int, value: bool) -> None:
+        coil_writes.append((address, value))
+        await original_write_coil(address, value)
+
+    async def track_register_write(address: int, value: int) -> None:
+        register_writes.append(address)
+        await original_write_register(address, value)
+
+    monkeypatch.setattr(unit, "write_coil", track_coil_write)
+    monkeypatch.setattr(unit, "write_register", track_register_write)
+    unit.read_events.clear()
+
+    await circuit.release_mode_control()
+
+    assert coil_writes == [(ownership_pdu, True)]
+    assert command_pdu not in register_writes
+    assert unit.holding[command_pdu] == int(OperatingMode.NIGHT)
+    assert unit.coil[ownership_pdu] is True
+    assert circuit.mode_control_autonomous is True
+    assert all(
+        not event.address <= active_pdu < event.address + event.count
+        for event in unit.read_events
+    )
+
+
+async def test_autark_release_without_either_mode_register(
+    trovis: Trovis557x,
+    unit: MockModbusUnit,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The library needs neither command nor effective HR to release ownership."""
+    device = Trovis557x(
+        unit,
+        model=5573,
+        firmware_reference=212,
+        excluded_registers={73, 105},
+    )
+    assert not device.rk1.is_field_readable("mode")
+    assert not device.rk1.is_field_readable("active_mode")
+    unit.coil[88] = False
+    unit.holding[105] = int(OperatingMode.NIGHT)
+    caplog.set_level(logging.INFO, logger="trovis_modbus.data_model")
+
+    await device.rk1.release_mode_control()
+
+    assert device.rk1.mode_control_autonomous is True
+    assert unit.holding[105] == int(OperatingMode.NIGHT)
+    assert "Rk1 operating-mode AUTARK release complete" in caplog.text
+
+
+async def test_autark_release_with_unreadable_optional_active_mode(
+    trovis: Trovis557x,
+    unit: MockModbusUnit,
+) -> None:
+    """A Modbus error in the optional final read cannot undo verified AUTARK."""
+    unit.coil[88] = False
+    unit.holding[105] = int(OperatingMode.DAY)
+    unit.fail_read(73, ModbusTimeoutError("optional refresh timed out"))
+
+    await trovis.rk1.release_mode_control()
+
+    assert trovis.rk1.mode_control_autonomous is True
+    assert unit.holding[105] == int(OperatingMode.DAY)
+
+
+async def test_autark_release_without_ownership_fails_before_writes(
+    trovis: Trovis557x,
+    unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Missing ownership cannot be replaced by an assumed address or state."""
+    device = Trovis557x(unit, model=5573, excluded_coils={88})
+    assert not device.rk1.is_field_readable("mode_control_autonomous")
+
+    async def unexpected_write(*args: object) -> None:
+        pytest.fail(f"Unexpected write: {args!r}")
+
+    monkeypatch.setattr(unit, "write_register", unexpected_write)
+    monkeypatch.setattr(unit, "write_coil", unexpected_write)
+
+    with pytest.raises(AttributeError, match="mode_control_autonomous"):
+        await device.rk1.release_mode_control()
+
+
+async def test_external_mode_still_requires_active_mode_before_writes(
+    trovis: Trovis557x,
+    unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LF-02 must not enable an external command without its verification HR."""
+    device = Trovis557x(
+        unit,
+        model=5573,
+        firmware_reference=212,
+        excluded_registers={73},
+    )
+    assert not device.rk1.is_field_readable("active_mode")
+
+    async def unexpected_write(*args: object) -> None:
+        pytest.fail(f"Unexpected write: {args!r}")
+
+    monkeypatch.setattr(unit, "write_register", unexpected_write)
+    monkeypatch.setattr(unit, "write_coil", unexpected_write)
+
+    with pytest.raises(AttributeError, match="active_mode"):
+        await device.rk1.set_mode(OperatingMode.DAY)

@@ -1349,25 +1349,45 @@ class TrovisComponent(Component):
             )
         return mode
 
-    def _operating_mode_log_context(self) -> tuple[str, str, str, str]:
-        """Return human-readable Rk/register labels for operating-mode logs."""
-        mode = self._resolved_field("mode")
-        active = self._resolved_field("active_mode")
+    def _operating_mode_log_context(
+        self,
+        *,
+        ownership_only: bool = False,
+    ) -> tuple[str, str, str, str]:
+        """Return human-readable Rk/register labels for operating-mode logs.
+
+        External commands require both mode registers. Ownership-only operations
+        must also work if either register is absent from the resolved layout.
+        """
+        if ownership_only:
+            mode = self.resolved_fields.get("mode")
+            active = self.resolved_fields.get("active_mode")
+        else:
+            mode = self._resolved_field("mode")
+            active = self._resolved_field("active_mode")
         ownership = self._resolved_field("mode_control_autonomous")
 
-        command_hr = mode.address + 40001
-        active_hr = active.address + 40001
         ownership_cl = ownership.address + 1
-        label = {
-            40106: "Rk1",
-            40108: "Rk2",
-            40110: "Rk3",
-            40112: "Rk4",
-        }.get(command_hr, type(self).__name__)
+        command_hr = mode.address + 40001 if mode is not None else None
+        active_hr = active.address + 40001 if active is not None else None
+        if command_hr is not None:
+            label = {
+                40106: "Rk1",
+                40108: "Rk2",
+                40110: "Rk3",
+                40112: "Rk4",
+            }.get(command_hr, type(self).__name__)
+        else:
+            label = {
+                89: "Rk1",
+                91: "Rk2",
+                93: "Rk3",
+                95: "Rk4",
+            }.get(ownership_cl, type(self).__name__)
         return (
             label,
-            f"HR{command_hr}",
-            f"HR{active_hr}",
+            f"HR{command_hr}" if command_hr is not None else "unavailable",
+            f"HR{active_hr}" if active_hr is not None else "unavailable",
             f"CL{ownership_cl}",
         )
 
@@ -1470,7 +1490,9 @@ class TrovisComponent(Component):
         expected: bool,
     ) -> tuple[bool, Any, ModbusTimeoutError | None]:
         """Poll the ownership coil while an AUTARK/GLT transition settles."""
-        label, _, _, ownership_cl = self._operating_mode_log_context()
+        label, _, _, ownership_cl = self._operating_mode_log_context(
+            ownership_only=True,
+        )
         started = monotonic()
         poll = 0
         state: Any = None
@@ -1664,10 +1686,14 @@ class TrovisComponent(Component):
 
         AUTARK is an ownership state, not ``OperatingMode.AUTOMATIC``. Only the
         circuit's mode-ownership coil is written to 1 and verified. The command
-        register is deliberately left untouched.
+        register is deliberately left untouched. Effective mode is refreshed
+        only if the field is available in the configured read layout.
         """
-        label, command_hr, active_hr, ownership_cl = self._operating_mode_log_context()
-        active_before = getattr(self, "active_mode", None)
+        label, command_hr, active_hr, ownership_cl = self._operating_mode_log_context(
+            ownership_only=True,
+        )
+        active_readable = self.is_field_readable("active_mode")
+        active_before = getattr(self, "active_mode", None) if active_readable else None
         ownership_before = getattr(self, "mode_control_autonomous", None)
         _LOGGER.info(
             "%s operating-mode AUTARK release requested: active_before=%s; "
@@ -1727,6 +1753,14 @@ class TrovisComponent(Component):
                 last_timeout = verification_timeout
 
             if verified:
+                if not active_readable:
+                    _LOGGER.info(
+                        "%s operating-mode AUTARK release complete: "
+                        "ownership=AUTARK; active_mode unavailable in read layout",
+                        label,
+                    )
+                    return
+
                 try:
                     active, _ = await self._read_datapoint_now("active_mode")
                 except ModbusError as err:
