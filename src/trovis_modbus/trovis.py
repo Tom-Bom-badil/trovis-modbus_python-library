@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from modbus_connection import ModbusError
+from modbus_connection import ModbusError, ModbusExceptionError
 from modbus_connection.model import Component, ComponentGroup
 
 from .addresses import normalize_excluded_addresses, ranges_excluding_addresses
@@ -294,35 +294,80 @@ class Trovis557x:
         self._group = ComponentGroup(unit, self.components)
 
     @classmethod
-    async def async_probe(cls, unit: ModbusUnit) -> TrovisProbe:
-        """Read only safe identity and sensor data for setup."""
-        _configure_modbus_unit(unit)
-        identity = await async_read_identity(unit)
-        model = identity.model
-        register_ranges, coil_ranges = ranges_for_model(model)
-        model_definition = get_model_definition_for_reported_model(model)
-        sensors = Sensors(unit)
-        sensors.configure_readable_ranges(register_ranges, coil_ranges)
-        sensors.configure_readable_fields(model_definition.sensor_keys)
+    async def async_probe(
+        cls,
+        unit: ModbusUnit,
+        *,
+        excluded_registers: Iterable[int] = (),
+        excluded_coils: Iterable[int] = (),
+        identity: TrovisIdentity | None = None,
+    ) -> TrovisProbe:
+        """Read safe identity and sensor data using the normal device profile.
+
+        Exclusions are zero-based. A supplied identity must have been read
+        from this same unit immediately before the probe, e.g. to resolve
+        firmware-bound exclusions during HA reconfiguration.
+        """
+        if identity is None:
+            identity = await cls.async_identify(unit)
+
+        device = cls(
+            unit,
+            model=identity.model,
+            firmware_reference=identity.firmware,
+            excluded_registers=excluded_registers,
+            excluded_coils=excluded_coils,
+        )
+        sensors = device.sensors
 
         try:
-            await sensors.async_update()
+            await sensors.async_update(notify=False)
         except ModbusError as err:
-            _LOGGER.warning(
-                "Optional TROVIS sensor discovery failed; "
-                "continuing setup without detected sensors: %s",
-                err,
-            )
-            detected_sensors = ()
-        else:
-            detected_sensors = tuple(
-                sensor_key
-                for sensor_key in sensors.detected_sensor_names
-                if model_definition.supports_sensor(sensor_key)
-            )
+            if isinstance(err, ModbusExceptionError) and err.exception_code == 2:
+                _LOGGER.info(
+                    "TROVIS sensor discovery block rejected with 0x02; "
+                    "probing configured sensor fields independently: %s",
+                    err,
+                )
+                for field in sensors.resolved_fields:
+                    try:
+                        await sensors._read_datapoint_now(field)
+                    except ModbusExceptionError as field_error:
+                        if field_error.exception_code == 2:
+                            _LOGGER.debug(
+                                "Optional TROVIS sensor field %s rejected: %s",
+                                field,
+                                field_error,
+                            )
+                            continue
+                        _LOGGER.warning(
+                            "TROVIS sensor discovery interrupted at %s; "
+                            "retaining detected sensors: %s",
+                            field,
+                            field_error,
+                        )
+                        break
+                    except ModbusError as field_error:
+                        _LOGGER.warning(
+                            "TROVIS sensor discovery interrupted at %s; "
+                            "retaining detected sensors: %s",
+                            field,
+                            field_error,
+                        )
+                        break
+            else:
+                _LOGGER.warning(
+                    "Optional TROVIS sensor discovery failed: %s",
+                    err,
+                )
 
+        detected_sensors = tuple(
+            sensor_key
+            for sensor_key in sensors.detected_sensor_names
+            if device.model_definition.supports_sensor(sensor_key)
+        )
         return TrovisProbe(
-            model=model,
+            model=identity.model,
             detected_sensors=detected_sensors,
             firmware=identity.firmware,
         )
