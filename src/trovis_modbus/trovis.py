@@ -65,8 +65,26 @@ if TYPE_CHECKING:
 
 
 _LOGGER = logging.getLogger(__name__)
-_TROVIS_MODBUS_TIMEOUT = 1
+
+# this seems to work error-free with firmwares >2.20 only:
+#
+# _TROVIS_MODBUS_TIMEOUT = 1
+# _TROVIS_MODBUS_CONNECT_DELAY = 0
+#
+#
+# def _configure_modbus_unit(unit: ModbusUnit) -> None:
+#     """Apply TROVIS-specific Modbus connection requirements when supported."""
+#     require_timeout = getattr(unit, "require_timeout", None)
+#     if callable(require_timeout):
+#         require_timeout(_TROVIS_MODBUS_TIMEOUT)
+
+#     require_connect_delay = getattr(unit, "require_connect_delay", None)
+#     if callable(require_connect_delay):
+#         require_connect_delay(_TROVIS_MODBUS_CONNECT_DELAY)
+
+_TROVIS_MODBUS_TIMEOUT = 5
 _TROVIS_MODBUS_CONNECT_DELAY = 0
+_TROVIS_MODBUS_MESSAGE_SPACING = 0.2
 
 
 def _configure_modbus_unit(unit: ModbusUnit) -> None:
@@ -78,6 +96,10 @@ def _configure_modbus_unit(unit: ModbusUnit) -> None:
     require_connect_delay = getattr(unit, "require_connect_delay", None)
     if callable(require_connect_delay):
         require_connect_delay(_TROVIS_MODBUS_CONNECT_DELAY)
+
+    set_message_spacing = getattr(unit, "set_message_spacing", None)
+    if callable(set_message_spacing):
+        set_message_spacing(_TROVIS_MODBUS_MESSAGE_SPACING)
 
 
 def _union_readable_ranges(
