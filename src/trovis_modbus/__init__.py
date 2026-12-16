@@ -67,7 +67,12 @@ from .subsystems import (
     Sensors,
     SolarCircuit,
 )
-from .trovis import Trovis557x
+from .trovis import (
+    DEFAULT_MODBUS_CONNECT_DELAY,
+    DEFAULT_MODBUS_MESSAGE_SPACING,
+    DEFAULT_MODBUS_TIMEOUT,
+    Trovis557x,
+)
 from .utils import (
     OUTDOOR_TEMPERATURES,
     MonthDay,
@@ -115,6 +120,9 @@ __all__ = [
     "VolumeUnit",
     "Weekday",
     "heating_curve",
+    "DEFAULT_MODBUS_CONNECT_DELAY",
+    "DEFAULT_MODBUS_MESSAGE_SPACING",
+    "DEFAULT_MODBUS_TIMEOUT",
     "DEFAULT_WRITE_ACCESS_CODE",
     "TrovisWriteNotImplementedError",
     "TrovisWriteVerificationError",

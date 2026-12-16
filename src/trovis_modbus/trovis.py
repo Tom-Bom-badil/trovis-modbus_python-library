@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from math import isfinite
 from typing import TYPE_CHECKING
 
 from modbus_connection import ModbusError, ModbusExceptionError
@@ -66,40 +67,41 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-# this seems to work error-free with firmwares >2.20 only:
-#
-# _TROVIS_MODBUS_TIMEOUT = 1
-# _TROVIS_MODBUS_CONNECT_DELAY = 0
-#
-#
-# def _configure_modbus_unit(unit: ModbusUnit) -> None:
-#     """Apply TROVIS-specific Modbus connection requirements when supported."""
-#     require_timeout = getattr(unit, "require_timeout", None)
-#     if callable(require_timeout):
-#         require_timeout(_TROVIS_MODBUS_TIMEOUT)
-
-#     require_connect_delay = getattr(unit, "require_connect_delay", None)
-#     if callable(require_connect_delay):
-#         require_connect_delay(_TROVIS_MODBUS_CONNECT_DELAY)
-
-_TROVIS_MODBUS_TIMEOUT = 5
-_TROVIS_MODBUS_CONNECT_DELAY = 0
-_TROVIS_MODBUS_MESSAGE_SPACING = 0.2
+# Conservative communication defaults; all timing values are in seconds.
+DEFAULT_MODBUS_TIMEOUT = 5.0
+DEFAULT_MODBUS_CONNECT_DELAY = 0.0
+DEFAULT_MODBUS_MESSAGE_SPACING = 0.2
 
 
-def _configure_modbus_unit(unit: ModbusUnit) -> None:
+def _configure_modbus_unit(
+    unit: ModbusUnit,
+    *,
+    timeout: float,
+    connect_delay: float,
+    message_spacing: float,
+) -> None:
     """Apply TROVIS-specific Modbus connection requirements when supported."""
+    # Validate all values before mutating the unit, including values supplied
+    # to backends which do not support the optional timing methods.
+    for name, value in (
+        ("timeout", timeout),
+        ("connect_delay", connect_delay),
+        ("message_spacing", message_spacing),
+    ):
+        if not isfinite(value) or value < 0:
+            raise ValueError(f"{name} must be finite and non-negative")
+
     require_timeout = getattr(unit, "require_timeout", None)
     if callable(require_timeout):
-        require_timeout(_TROVIS_MODBUS_TIMEOUT)
+        require_timeout(timeout)
 
     require_connect_delay = getattr(unit, "require_connect_delay", None)
     if callable(require_connect_delay):
-        require_connect_delay(_TROVIS_MODBUS_CONNECT_DELAY)
+        require_connect_delay(connect_delay)
 
     set_message_spacing = getattr(unit, "set_message_spacing", None)
     if callable(set_message_spacing):
-        set_message_spacing(_TROVIS_MODBUS_MESSAGE_SPACING)
+        set_message_spacing(message_spacing)
 
 
 def _union_readable_ranges(
@@ -159,9 +161,18 @@ class Trovis557x:
         excluded_coils: Iterable[int] = (),
         heat_meter_indices: Iterable[int] | None = None,
         firmware_reference: int | None = None,
+        timeout: float = DEFAULT_MODBUS_TIMEOUT,
+        connect_delay: float = DEFAULT_MODBUS_CONNECT_DELAY,
+        message_spacing: float = DEFAULT_MODBUS_MESSAGE_SPACING,
     ) -> None:
+        """Initialize a device with optional Modbus timing values in seconds."""
         if unit is not None:
-            _configure_modbus_unit(unit)
+            _configure_modbus_unit(
+                unit,
+                timeout=timeout,
+                connect_delay=connect_delay,
+                message_spacing=message_spacing,
+            )
         self._unit = unit
         self.model = model
         self.firmware_reference = firmware_reference
@@ -323,15 +334,24 @@ class Trovis557x:
         excluded_registers: Iterable[int] = (),
         excluded_coils: Iterable[int] = (),
         identity: TrovisIdentity | None = None,
+        timeout: float = DEFAULT_MODBUS_TIMEOUT,
+        connect_delay: float = DEFAULT_MODBUS_CONNECT_DELAY,
+        message_spacing: float = DEFAULT_MODBUS_MESSAGE_SPACING,
     ) -> TrovisProbe:
         """Read safe identity and sensor data using the normal device profile.
 
         Exclusions are zero-based. A supplied identity must have been read
         from this same unit immediately before the probe, e.g. to resolve
-        firmware-bound exclusions during HA reconfiguration.
+        firmware-bound exclusions during HA reconfiguration. Pass the same
+        timing values (in seconds) used for that identity read.
         """
         if identity is None:
-            identity = await cls.async_identify(unit)
+            identity = await cls.async_identify(
+                unit,
+                timeout=timeout,
+                connect_delay=connect_delay,
+                message_spacing=message_spacing,
+            )
 
         device = cls(
             unit,
@@ -339,6 +359,9 @@ class Trovis557x:
             firmware_reference=identity.firmware,
             excluded_registers=excluded_registers,
             excluded_coils=excluded_coils,
+            timeout=timeout,
+            connect_delay=connect_delay,
+            message_spacing=message_spacing,
         )
         sensors = device.sensors
 
@@ -395,9 +418,20 @@ class Trovis557x:
         )
 
     @staticmethod
-    async def async_identify(unit: ModbusUnit) -> TrovisIdentity:
-        """Read mandatory model/firmware identity without optional field reads."""
-        _configure_modbus_unit(unit)
+    async def async_identify(
+        unit: ModbusUnit,
+        *,
+        timeout: float = DEFAULT_MODBUS_TIMEOUT,
+        connect_delay: float = DEFAULT_MODBUS_CONNECT_DELAY,
+        message_spacing: float = DEFAULT_MODBUS_MESSAGE_SPACING,
+    ) -> TrovisIdentity:
+        """Read mandatory identity after applying Modbus timing in seconds."""
+        _configure_modbus_unit(
+            unit,
+            timeout=timeout,
+            connect_delay=connect_delay,
+            message_spacing=message_spacing,
+        )
         return await async_read_identity(unit)
 
     @classmethod
@@ -410,9 +444,17 @@ class Trovis557x:
         excluded_registers: Iterable[int] = (),
         excluded_coils: Iterable[int] = (),
         heat_meter_indices: Iterable[int] | None = None,
+        timeout: float = DEFAULT_MODBUS_TIMEOUT,
+        connect_delay: float = DEFAULT_MODBUS_CONNECT_DELAY,
+        message_spacing: float = DEFAULT_MODBUS_MESSAGE_SPACING,
     ) -> Trovis557x:
-        """Identify firmware before building the model-specific read layout."""
-        identity = await cls.async_identify(unit)
+        """Identify firmware with the requested Modbus timing in seconds."""
+        identity = await cls.async_identify(
+            unit,
+            timeout=timeout,
+            connect_delay=connect_delay,
+            message_spacing=message_spacing,
+        )
         if model is not None and model != identity.model:
             raise ValueError(
                 f"Configured TROVIS {model}, but device reported {identity.model}; "
@@ -426,6 +468,9 @@ class Trovis557x:
             excluded_registers=excluded_registers,
             excluded_coils=excluded_coils,
             heat_meter_indices=heat_meter_indices,
+            timeout=timeout,
+            connect_delay=connect_delay,
+            message_spacing=message_spacing,
         )
 
     @property
