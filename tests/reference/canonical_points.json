@@ -3892,21 +3892,21 @@
 "name": "FB13: 1=>Binaereingang/ 0=Sensoreingang"
 },
 "FB15BE15": {
-"id": 211,
+"id": 212,
 "art": "rw",
 "typ": "Liste_IA",
 "unit": "",
 "name": "FB15: 1=>Binaereingang/ 0=Sensoreingang"
 },
 "FB16BE16": {
-"id": 212,
+"id": 213,
 "art": "rw",
 "typ": "Liste_IA",
 "unit": "",
 "name": "FB16: 1=>Binaereingang/ 0=Sensoreingang"
 },
 "FB17BE17": {
-"id": 213,
+"id": 214,
 "art": "rw",
 "typ": "Liste_IA",
 "unit": "",
@@ -4346,6 +4346,13 @@
 "unit": "",
 "name": "FB03: Ruecklauffuehler RueF1 Rk1"
 },
+"FB04KaelteRk1": {
+"id": 1027,
+"art": "rw",
+"typ": "Liste_IA",
+"unit": "",
+"name": "FB04: Kaelteregelung in Rk1"
+},
 "FB05FBHRk1": {
 "id": 1028,
 "art": "rw",
@@ -4542,8 +4549,15 @@
 "unit": "",
 "name": "FB03: Ruecklauffuehler RueF2 Rk2"
 },
-"FB05FBHRk2": {
+"FB04KaelteRk2": {
 "id": 1227,
+"art": "rw",
+"typ": "Liste_IA",
+"unit": "",
+"name": "FB04: Kaelteregelung in Rk2"
+},
+"FB05FBHRk2": {
+"id": 1228,
 "art": "rw",
 "typ": "Liste_IA",
 "unit": "",
@@ -4814,6 +4828,34 @@
 "typ": "Liste_IA",
 "unit": "",
 "name": "FB21: Drehzahlregelung der Ladepumpe"
+},
+"FB04KaelteRk1_CL2104": {
+"id": 2103,
+"art": "rw",
+"typ": "Liste_IA",
+"unit": "",
+"name": "FB04: Kaelteregelung in Rk1"
+},
+"FB05FBHRk1_CL2105": {
+"id": 2104,
+"art": "rw",
+"typ": "Liste_IA",
+"unit": "",
+"name": "FB05: Fussbodenheizung Rk1"
+},
+"FB04KaelteRk2_CL2204": {
+"id": 2203,
+"art": "rw",
+"typ": "Liste_IA",
+"unit": "",
+"name": "FB04: Kaelteregelung in Rk2"
+},
+"FB05FBHRk2_CL2205": {
+"id": 2204,
+"art": "rw",
+"typ": "Liste_IA",
+"unit": "",
+"name": "FB05: Fussbodenheizung Rk2"
 }
 }
 }
