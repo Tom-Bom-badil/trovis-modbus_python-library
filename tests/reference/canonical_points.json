@@ -1302,7 +1302,7 @@
 "art": "rw",
 "typ": "Zahl",
 "factor": 1,
-"digits": 1,
+"digits": 0,
 "unit": "d",
 "name": "CO1, Fb05: Haltezeit Maximaltemperatur Rk1"
 },
