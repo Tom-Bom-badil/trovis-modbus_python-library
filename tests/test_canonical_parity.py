@@ -50,7 +50,6 @@ KNOWN_NON_CANONICAL_REGISTERS = {
     register_address(41102),  # PA1 P18 buffer-tank charging temperature boost
     register_address(41103),  # PA1 P19 buffer-tank charging-pump lag factor
     register_address(41104),  # Current buffer-tank charging status
-    register_address(41268),  # Rk2 Tv; corrected manufacturer address vs old reference
     register_address(41827),  # Current domestic hot-water storage status
     register_address(42002),  # Analog-input selection (AE_Auswahl)
     register_address(42003),  # Charging-pump sensor selection (SLP_Sensor)

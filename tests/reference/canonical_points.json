@@ -386,7 +386,7 @@
 "factor": 1,
 "digits": 0,
 "unit": "%",
-"name": "Stellsignal Rk2 [0...100%] (CL94)"
+"name": "Stellsignal Rk3 [0...100%] (CL94)"
 },
 "BetriebsArtTW": {
 "id": 111,
@@ -1250,7 +1250,7 @@
 "factor": 0.1,
 "digits": 1,
 "unit": "°C",
-"name": "Sonder-Pufferspeichersollwert, Anl 14,15 (CL133)"
+"name": "Sonder-Pufferspeichersollwert, Anl 14,15 (CL113)"
 },
 "StarttempRk1": {
 "id": 1055,
@@ -1268,7 +1268,7 @@
 "factor": 0.1,
 "digits": 1,
 "unit": "°C",
-"name": "Übertragungsbereichsanfang, Bedarf 0V (CO1, Fb08)"
+"name": "Übertragungsbereichsanfang, Bedarf 0V (CO1, Fb18)"
 },
 "EndeBedarf10V": {
 "id": 1057,
@@ -1277,7 +1277,7 @@
 "factor": 0.1,
 "digits": 1,
 "unit": "°C",
-"name": "Übertragungsbereichsende, Bedarf 10V (CO1, Fb08)"
+"name": "Übertragungsbereichsende, Bedarf 10V (CO1, Fb18)"
 },
 "TempanstiegRk1": {
 "id": 1058,
@@ -1865,7 +1865,7 @@
 "name": "Laufzeit Stellantrieb Rk2 (bei 3-Punkt)"
 },
 "TvY2": {
-"id": 1467,
+"id": 1267,
 "art": "rw",
 "typ": "Zahl",
 "factor": 1,
@@ -1907,7 +1907,7 @@
 "factor": 0.1,
 "digits": 1,
 "unit": "°C",
-"name": "Vorlaufsollwert Rk3 (CL118)"
+"name": "Vorlaufsollwert Rk3 (CL120)"
 },
 "MaxVorlRk3": {
 "id": 1400,
@@ -2159,7 +2159,7 @@
 "factor": 0.1,
 "digits": 1,
 "unit": "°C",
-"name": "Rücklaufsollwert Rk3 (CL119)"
+"name": "Rücklaufsollwert Rk3 (CL121)"
 },
 "BegRuecklRk3": {
 "id": 1433,
@@ -2168,7 +2168,7 @@
 "factor": 0.1,
 "digits": 1,
 "unit": "",
-"name": "Begrenzungsfaktor Rücklauf Rk3 (CO2, Fb03)"
+"name": "Begrenzungsfaktor Rücklauf Rk3 (CO3, Fb03)"
 },
 "ATAusNennbRk3": {
 "id": 1435,
@@ -2204,7 +2204,7 @@
 "factor": 1,
 "digits": 0,
 "unit": "min",
-"name": "Zykluszeit Rk3 (CO2, Fb09)"
+"name": "Zykluszeit Rk3 (CO3, Fb09)"
 },
 "TagSollFWRk3": {
 "id": 1441,
@@ -2231,7 +2231,7 @@
 "factor": 0.1,
 "digits": 1,
 "unit": "",
-"name": "Kp (Verstärung) Kurzzeitadaption Rk3 (C02F09)"
+"name": "Kp (Verstärung) Kurzzeitadaption Rk3 (CO3, Fb09)"
 },
 "StarttempRk3": {
 "id": 1455,
@@ -2240,7 +2240,7 @@
 "factor": 0.1,
 "digits": 1,
 "unit": "°C",
-"name": "CO2, Fb05: Starttemperatur Rk3"
+"name": "CO3, Fb05: Starttemperatur Rk3"
 },
 "TempanstiegRk3": {
 "id": 1458,
@@ -2249,7 +2249,7 @@
 "factor": 0.1,
 "digits": 1,
 "unit": "°C/h",
-"name": "CO2, Fb05: Temperaturanstieg Rk3"
+"name": "CO3, Fb05: Temperaturanstieg Rk3"
 },
 "MaxTempRk3": {
 "id": 1459,
@@ -2258,7 +2258,7 @@
 "factor": 0.1,
 "digits": 1,
 "unit": "°C",
-"name": "CO2, Fb05: Maximaltemperatur Rk3"
+"name": "CO3, Fb05: Maximaltemperatur Rk3"
 },
 "HalteMaxTempRk3": {
 "id": 1460,
@@ -2267,7 +2267,7 @@
 "factor": 1,
 "digits": 0,
 "unit": "d",
-"name": "CO2, Fb05: Haltezeit Maximaltemperatur Rk3"
+"name": "CO3, Fb05: Haltezeit Maximaltemperatur Rk3"
 },
 "TempAbsenkngRk3": {
 "id": 1461,
@@ -2276,7 +2276,7 @@
 "factor": 0.1,
 "digits": 1,
 "unit": "°C/h",
-"name": "CO2, Fb05: Temperaturabsenkung Rk3"
+"name": "CO3, Fb05: Temperaturabsenkung Rk3"
 },
 "RegdiffVorlRk3": {
 "id": 1462,
@@ -2294,25 +2294,25 @@
 "factor": 0.1,
 "digits": 1,
 "unit": "K",
-"name": "Maximale Regelabweichung Rk3 (CO2, Fb13)"
+"name": "Maximale Regelabweichung Rk3 (CO3, Fb13)"
 },
-"KpRk3Y2": {
+"KpRk3": {
 "id": 1464,
 "art": "rw",
 "typ": "Zahl",
 "factor": 0.1,
 "digits": 1,
 "unit": "",
-"name": "Proportionalverstärkung Rk3(Y2)"
+"name": "Proportionalverstärkung Rk3"
 },
-"TnRk3Y2": {
+"TnRk3": {
 "id": 1465,
 "art": "rw",
 "typ": "Zahl",
 "factor": 1,
 "digits": 0,
 "unit": "s",
-"name": "Nachstellzeit Rk3(Y2)"
+"name": "Nachstellzeit Rk3"
 },
 "TyRk3": {
 "id": 1466,
@@ -2322,6 +2322,15 @@
 "digits": 0,
 "unit": "s",
 "name": "Laufzeit Stellantrieb Rk3 (bei 3-Punkt)"
+},
+"TvY3": {
+"id": 1467,
+"art": "rw",
+"typ": "Zahl",
+"factor": 1,
+"digits": 0,
+"unit": "s",
+"name": "Vorhaltezeit Rk3 (bei 0...10V)"
 },
 "SchaltdiffRk3": {
 "id": 1468,
