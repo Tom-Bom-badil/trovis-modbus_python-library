@@ -77,6 +77,22 @@ WRITE_RETRIES = 2
 OPERATING_MODE_VERIFY_INTERVAL = 0.25
 OPERATING_MODE_VERIFY_TIMEOUT = 5.0
 
+# Older heating-circuit firmwares may expose only these mode-status coils.
+# All of them must be readable before an external command may use this fallback.
+# Rk4 has no equivalent day/night status coils.
+_OPERATING_MODE_STATUS_FIELDS = (
+    "automatic",
+    "day_active",
+    "night_active",
+    "standby",
+    "mode_control_autonomous",
+)
+_OPERATING_MODE_STATUS_MODES = (
+    ("standby", OperatingMode.STANDBY),
+    ("day_active", OperatingMode.DAY),
+    ("night_active", OperatingMode.NIGHT),
+)
+
 # Direct pump-output writes request GLT control. Releasing an output back to
 # controller/time-program operation is the opposite direction: its ownership
 # coil is written to AUTARK. Do not pre-write ownership=GLT; some TROVIS
@@ -1349,22 +1365,89 @@ class TrovisComponent(Component):
             )
         return mode
 
+    def _missing_operating_mode_status_fields(self) -> tuple[str, ...]:
+        """Return the status coils absent from the configured read layout."""
+        return tuple(
+            field
+            for field in _OPERATING_MODE_STATUS_FIELDS
+            if not self.is_field_readable(field)
+        )
+
+    @property
+    def effective_operating_mode(self) -> OperatingMode | None:
+        """Return the reported effective mode or a verified external status mode.
+
+        The effective register remains authoritative whenever it is available.
+        On heating circuits without it, derive an external Standby/Day/Night
+        mode only from an unambiguous coil snapshot with ownership=GLT and
+        time-program operation inactive. Do not synthesize the register value
+        or infer a local AUTARK operating mode from the time-program phase.
+        """
+        if self.is_field_readable("active_mode"):
+            return getattr(self, "active_mode", None)
+        if self._missing_operating_mode_status_fields():
+            return None
+
+        if (
+            getattr(self, "mode_control_autonomous", None) is not LEVEL_GLT
+            or getattr(self, "automatic", None) is not False
+        ):
+            return None
+
+        flags = tuple(
+            (getattr(self, field, None), mode)
+            for field, mode in _OPERATING_MODE_STATUS_MODES
+        )
+        if any(value is not True and value is not False for value, _ in flags):
+            return None
+        modes = [mode for value, mode in flags if value is True]
+        return modes[0] if len(modes) == 1 else None
+
+    async def _read_operating_mode_status(self) -> OperatingMode | None:
+        """Refresh only resolved status coils, never a possibly excluded block.
+
+        Publish the snapshot together only after all individual reads succeeded.
+        A failed read invalidates the snapshot rather than mixing fresh and old
+        flags in an apparently confirmed operating mode.
+        """
+        snapshot: dict[str, bool | None] = {}
+        try:
+            for field in _OPERATING_MODE_STATUS_FIELDS:
+                resolved = self._resolved_field(field)
+                (bit,) = await self._unit.read_coils(resolved.address, 1)
+                snapshot[field] = resolved.field.decode([bit])
+        except ModbusError:
+            self._bits.update(dict.fromkeys(_OPERATING_MODE_STATUS_FIELDS))
+            raise
+
+        self._bits.update(snapshot)
+        _LOGGER.info(
+            "TROVIS operating-mode status coils: %s",
+            ", ".join(f"{field}={snapshot[field]}" for field in snapshot),
+        )
+        return self.effective_operating_mode
+
     def _operating_mode_log_context(
         self,
         *,
         ownership_only: bool = False,
+        status_fallback: bool = False,
     ) -> tuple[str, str, str, str]:
         """Return human-readable Rk/register labels for operating-mode logs.
 
-        External commands require both mode registers. Ownership-only operations
-        must also work if either register is absent from the resolved layout.
+        Ownership release does not need either mode register. A status-coil
+        verifier needs the command register, but not the effective-mode register.
         """
-        if ownership_only:
-            mode = self.resolved_fields.get("mode")
-            active = self.resolved_fields.get("active_mode")
-        else:
-            mode = self._resolved_field("mode")
-            active = self._resolved_field("active_mode")
+        mode = (
+            self.resolved_fields.get("mode")
+            if ownership_only
+            else self._resolved_field("mode")
+        )
+        active = (
+            self.resolved_fields.get("active_mode")
+            if ownership_only or status_fallback
+            else self._resolved_field("active_mode")
+        )
         ownership = self._resolved_field("mode_control_autonomous")
 
         ownership_cl = ownership.address + 1
@@ -1425,9 +1508,15 @@ class TrovisComponent(Component):
     async def _wait_for_active_operating_mode(
         self,
         requested: OperatingMode,
+        *,
+        status_fallback: bool = False,
     ) -> tuple[bool, Any, ModbusTimeoutError | None]:
         """Poll effective mode while the controller settles after one command write."""
-        label, _, active_hr, _ = self._operating_mode_log_context()
+        label, _, active_hr, _ = self._operating_mode_log_context(
+            status_fallback=status_fallback,
+        )
+        if status_fallback:
+            active_hr = "status coils"
         started = monotonic()
         poll = 0
         actual: Any = None
@@ -1436,7 +1525,10 @@ class TrovisComponent(Component):
         while True:
             poll += 1
             try:
-                actual, _ = await self._read_datapoint_now("active_mode")
+                if status_fallback:
+                    actual = await self._read_operating_mode_status()
+                else:
+                    actual, _ = await self._read_datapoint_now("active_mode")
             except ModbusTimeoutError as err:
                 last_timeout = err
                 actual = None
@@ -1563,14 +1655,59 @@ class TrovisComponent(Component):
         command register is also not used for verification because real TROVIS
         controllers may normalize its readback.
 
-        A successful command write is sent exactly once. ``active_mode`` is
-        then polled while the controller settles. Only a lost write response
-        can cause a command retry, and even then the effective mode is checked
-        for the complete settling window before another write is sent.
+        A successful command write is sent exactly once. The effective register
+        (or the complete heating-circuit status-coil fallback) is then polled
+        while the controller settles. Only a lost write response can cause a
+        command retry, after checking the effective mode for the settling window.
         """
         requested = self._validated_operating_mode(mode)
-        label, command_hr, active_hr, ownership_cl = self._operating_mode_log_context()
-        active_before = getattr(self, "active_mode", None)
+        status_fallback = not self.is_field_readable("active_mode")
+        if status_fallback:
+            missing = self._missing_operating_mode_status_fields()
+            if missing:
+                raise TrovisValueValidationError(
+                    "Cannot verify external TROVIS operating mode: "
+                    "active_mode is unavailable and required status coils are "
+                    f"missing ({', '.join(missing)})"
+                )
+            if requested not in (
+                OperatingMode.STANDBY,
+                OperatingMode.DAY,
+                OperatingMode.NIGHT,
+            ):
+                raise TrovisValueValidationError(
+                    f"Cannot verify {requested.name} through TROVIS status coils; "
+                    "only Standby, Day and Night are supported"
+                )
+            if not self.is_field_readable("mode"):
+                raise TrovisValueValidationError(
+                    "TROVIS operating-mode command register is unavailable"
+                )
+            self._resolved_write_field("mode")
+            # Verify that the fallback is actually readable before writing
+            # even the access code. A normal AUTARK snapshot need not represent
+            # an external operating mode yet.
+            try:
+                active_before = await self._read_operating_mode_status()
+            except ModbusError as err:
+                raise TrovisWriteVerificationError(
+                    "Cannot read TROVIS operating-mode status coils before write"
+                ) from err
+            if any(
+                self._bits[field] is not True and self._bits[field] is not False
+                for field in _OPERATING_MODE_STATUS_FIELDS
+            ):
+                raise TrovisWriteVerificationError(
+                    "TROVIS operating-mode status coils returned unknown values"
+                )
+        else:
+            active_before = getattr(self, "active_mode", None)
+
+        label, command_hr, active_hr, ownership_cl = self._operating_mode_log_context(
+            status_fallback=status_fallback,
+        )
+        if status_fallback:
+            active_hr = "status coils"
         ownership_before = getattr(self, "mode_control_autonomous", None)
 
         _LOGGER.info(
@@ -1630,12 +1767,19 @@ class TrovisComponent(Component):
                 verified,
                 last_actual,
                 verification_timeout,
-            ) = await self._wait_for_active_operating_mode(requested)
+            ) = await self._wait_for_active_operating_mode(
+                requested,
+                status_fallback=status_fallback,
+            )
             if verification_timeout is not None:
                 last_timeout = verification_timeout
 
             if verified:
-                ownership = await self._refresh_operating_mode_ownership()
+                ownership = (
+                    getattr(self, "mode_control_autonomous", None)
+                    if status_fallback
+                    else await self._refresh_operating_mode_ownership()
+                )
                 _LOGGER.info(
                     "%s operating-mode change complete: active=%s; ownership=%s",
                     label,
@@ -1669,7 +1813,8 @@ class TrovisComponent(Component):
 
         message = (
             f"Could not verify {label} TROVIS operating-mode write through "
-            f"active_mode within {OPERATING_MODE_VERIFY_TIMEOUT:.1f}s "
+            f"{'status coils' if status_fallback else 'active_mode'} within "
+            f"{OPERATING_MODE_VERIFY_TIMEOUT:.1f}s "
             f"(requested={requested.name}, "
             f"actual={getattr(last_actual, 'name', last_actual)})"
         )

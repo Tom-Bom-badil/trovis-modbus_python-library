@@ -12,6 +12,7 @@ from trovis_modbus import (
     OperatingMode,
     Trovis557x,
     TrovisValueValidationError,
+    TrovisWriteVerificationError,
 )
 from trovis_modbus.enums import (
     DHW_OPERATING_MODE_OPTIONS,
@@ -424,19 +425,243 @@ async def test_autark_release_without_ownership_fails_before_writes(
         await device.rk1.release_mode_control()
 
 
-async def test_external_mode_still_requires_active_mode_before_writes(
-    trovis: Trovis557x,
-    unit: MockModbusUnit,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """LF-02 must not enable an external command without its verification HR."""
+# Spook4711, Discussion #95: 5573 firmware 2.12, HR40074 absent,
+# status coils available. All addresses below are zero-based.
+_LEGACY_STATUS = (999, 1000, 1001, 1007, 88)
+
+
+def _legacy_circuit(unit: MockModbusUnit, **kwargs):
     device = Trovis557x(
         unit,
         model=5573,
         firmware_reference=212,
-        excluded_registers={73},
+        excluded_registers={73, 74, 75, 76},
+        **kwargs,
     )
-    assert not device.rk1.is_field_readable("active_mode")
+    return device.rk1
+
+
+def _set_status(
+    unit: MockModbusUnit,
+    addresses: tuple[int, int, int, int, int],
+    *,
+    automatic: bool = False,
+    day: bool = False,
+    night: bool = False,
+    standby: bool = False,
+    autark: bool = False,
+) -> None:
+    unit.coil.update(
+        zip(addresses, (automatic, day, night, standby, autark), strict=True)
+    )
+
+
+@pytest.mark.parametrize(
+    ("model", "circuit_name", "active_pdu", "command_pdu", "addresses"),
+    [
+        (5573, "rk1", 73, 105, _LEGACY_STATUS),
+        (5578, "rk2", 74, 107, (1199, 1200, 1201, 1207, 90)),
+        (5578, "rk3", 75, 109, (1399, 1400, 1401, 1407, 92)),
+    ],
+)
+@pytest.mark.parametrize(
+    "requested", [OperatingMode.STANDBY, OperatingMode.DAY, OperatingMode.NIGHT]
+)
+async def test_external_mode_uses_resolved_status_coils_without_active_mode(
+    trovis: Trovis557x,
+    unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+    model: int,
+    circuit_name: str,
+    active_pdu: int,
+    command_pdu: int,
+    addresses: tuple[int, int, int, int, int],
+    requested: OperatingMode,
+) -> None:
+    """Verify legacy writes, including the circuit-specific address strides."""
+    device = Trovis557x(
+        unit,
+        model=model,
+        firmware_reference=212 if model == 5573 else 263,
+        excluded_registers={active_pdu},
+    )
+    circuit = getattr(device, circuit_name)
+    assert not circuit.is_field_readable("active_mode")
+    _set_status(unit, addresses, automatic=True, day=True, autark=True)
+    unit.fail_read(active_pdu, ModbusTimeoutError("excluded effective mode"))
+
+    original_write = unit.write_register
+    mode_writes: list[tuple[int, int]] = []
+    coil_reads: list[tuple[int, int]] = []
+    original_read = unit.read_coils
+
+    async def write(address: int, value: int) -> None:
+        await original_write(address, value)
+        if address == command_pdu:
+            mode_writes.append((address, value))
+            # The command register may normalize after an acknowledged write.
+            unit.holding[address] = int(OperatingMode.STANDBY)
+            _set_status(
+                unit,
+                addresses,
+                day=requested is OperatingMode.DAY,
+                night=requested is OperatingMode.NIGHT,
+                standby=requested is OperatingMode.STANDBY,
+            )
+
+    async def read(address: int, count: int) -> list[bool]:
+        coil_reads.append((address, count))
+        return await original_read(address, count)
+
+    async def unexpected_coil_write(*args: object) -> None:
+        pytest.fail(f"Unexpected GLT prewrite: {args!r}")
+
+    monkeypatch.setattr(unit, "write_register", write)
+    monkeypatch.setattr(unit, "read_coils", read)
+    monkeypatch.setattr(unit, "write_coil", unexpected_coil_write)
+    unit.read_events.clear()
+
+    await circuit.set_mode(requested)
+
+    assert mode_writes == [(command_pdu, int(requested))]
+    assert coil_reads == [(address, 1) for address in addresses] * 2
+    assert circuit.effective_operating_mode is requested
+    assert circuit.active_mode is None
+    assert circuit.mode_control_autonomous is False
+    assert all(
+        not event.address <= active_pdu < event.address + event.count
+        for event in unit.read_events
+    )
+
+
+@pytest.mark.parametrize(
+    ("automatic", "day", "night", "standby", "autark"),
+    [
+        (True, True, False, False, True),  # ordinary local time-program phase
+        (False, True, False, False, True),  # still AUTARK
+        (True, True, False, False, False),  # external automatic, not fixed DAY
+        (False, True, True, False, False),  # ambiguous day/night
+        (False, True, False, True, False),  # ambiguous day/standby
+        (False, False, False, False, False),  # no mode indicated
+    ],
+)
+async def test_legacy_mode_does_not_confirm_ambiguous_status(
+    trovis: Trovis557x,
+    unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+    automatic: bool,
+    day: bool,
+    night: bool,
+    standby: bool,
+    autark: bool,
+) -> None:
+    """A matching day phase alone must not confirm an external DAY command."""
+    import trovis_modbus.data_model as data_model
+
+    circuit = _legacy_circuit(unit)
+    _set_status(unit, _LEGACY_STATUS, automatic=True, day=True, autark=True)
+    original_write = unit.write_register
+    mode_writes = 0
+
+    async def write(address: int, value: int) -> None:
+        nonlocal mode_writes
+        await original_write(address, value)
+        if address == 105:
+            mode_writes += 1
+            _set_status(
+                unit,
+                _LEGACY_STATUS,
+                automatic=automatic,
+                day=day,
+                night=night,
+                standby=standby,
+                autark=autark,
+            )
+
+    monkeypatch.setattr(unit, "write_register", write)
+    monkeypatch.setattr(data_model, "OPERATING_MODE_VERIFY_TIMEOUT", 0.0)
+
+    with pytest.raises(TrovisWriteVerificationError, match="status coils"):
+        await circuit.set_mode(OperatingMode.DAY)
+
+    assert mode_writes == 1
+    assert circuit.effective_operating_mode is None
+
+
+async def test_legacy_mode_settles_without_repeating_acknowledged_write(
+    trovis: Trovis557x,
+    unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A delayed GLT transition is allowed, but an ACK is never repeated."""
+    import trovis_modbus.data_model as data_model
+
+    circuit = _legacy_circuit(unit)
+    _set_status(unit, _LEGACY_STATUS, automatic=True, day=True, autark=True)
+    original_write = unit.write_register
+    original_read = unit.read_coils
+    mode_writes = 0
+    status_polls = 0
+
+    async def write(address: int, value: int) -> None:
+        nonlocal mode_writes
+        await original_write(address, value)
+        if address == 105:
+            mode_writes += 1
+
+    async def read(address: int, count: int) -> list[bool]:
+        nonlocal status_polls
+        if mode_writes and address == 999:
+            status_polls += 1
+            if status_polls == 3:
+                _set_status(unit, _LEGACY_STATUS, night=True)
+        return await original_read(address, count)
+
+    monkeypatch.setattr(unit, "write_register", write)
+    monkeypatch.setattr(unit, "read_coils", read)
+    monkeypatch.setattr(data_model, "OPERATING_MODE_VERIFY_INTERVAL", 0.0)
+
+    await circuit.set_mode(OperatingMode.NIGHT)
+    assert mode_writes == 1
+    assert status_polls == 3
+    assert circuit.effective_operating_mode is OperatingMode.NIGHT
+
+
+async def test_legacy_mode_lost_write_response_uses_status_before_retry(
+    trovis: Trovis557x,
+    unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lost response must not trigger a repeat when GLT/status confirm success."""
+    circuit = _legacy_circuit(unit)
+    _set_status(unit, _LEGACY_STATUS, automatic=True, day=True, autark=True)
+    original_write = unit.write_register
+    mode_writes = 0
+
+    async def write(address: int, value: int) -> None:
+        nonlocal mode_writes
+        await original_write(address, value)
+        if address == 105:
+            mode_writes += 1
+            _set_status(unit, _LEGACY_STATUS, night=True)
+            raise ModbusTimeoutError("lost write response")
+
+    monkeypatch.setattr(unit, "write_register", write)
+    await circuit.set_mode(OperatingMode.NIGHT)
+    assert mode_writes == 1
+    assert circuit.effective_operating_mode is OperatingMode.NIGHT
+
+
+@pytest.mark.parametrize("excluded_coil", _LEGACY_STATUS)
+async def test_external_mode_requires_complete_fallback_before_writes(
+    trovis: Trovis557x,
+    unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+    excluded_coil: int,
+) -> None:
+    """No command or access-code write without every required status coil."""
+    circuit = _legacy_circuit(unit, excluded_coils={excluded_coil})
+    assert not circuit.is_field_readable("active_mode")
 
     async def unexpected_write(*args: object) -> None:
         pytest.fail(f"Unexpected write: {args!r}")
@@ -444,5 +669,111 @@ async def test_external_mode_still_requires_active_mode_before_writes(
     monkeypatch.setattr(unit, "write_register", unexpected_write)
     monkeypatch.setattr(unit, "write_coil", unexpected_write)
 
-    with pytest.raises(AttributeError, match="active_mode"):
-        await device.rk1.set_mode(OperatingMode.DAY)
+    with pytest.raises(TrovisValueValidationError, match="required status coils"):
+        await circuit.set_mode(OperatingMode.DAY)
+
+
+async def test_legacy_mode_preflight_read_failure_never_writes(
+    trovis: Trovis557x,
+    unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A resolved but unreadable coil fails before even the access-code write."""
+    circuit = _legacy_circuit(unit)
+    unit.fail_read(
+        1007, ModbusTimeoutError("status coil unavailable"), register_type="coil"
+    )
+
+    async def unexpected_write(*args: object) -> None:
+        pytest.fail(f"Unexpected write: {args!r}")
+
+    monkeypatch.setattr(unit, "write_register", unexpected_write)
+    monkeypatch.setattr(unit, "write_coil", unexpected_write)
+    with pytest.raises(TrovisWriteVerificationError, match="before write"):
+        await circuit.set_mode(OperatingMode.DAY)
+    assert circuit.effective_operating_mode is None
+
+
+async def test_legacy_mode_verification_read_failure_invalidates_status(
+    trovis: Trovis557x,
+    unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An incomplete readback snapshot must never confirm stale status bits."""
+    import trovis_modbus.data_model as data_model
+
+    circuit = _legacy_circuit(unit)
+    _set_status(unit, _LEGACY_STATUS, day=True)
+    original_write = unit.write_register
+    mode_writes = 0
+
+    async def write(address: int, value: int) -> None:
+        nonlocal mode_writes
+        await original_write(address, value)
+        if address == 105:
+            mode_writes += 1
+            _set_status(unit, _LEGACY_STATUS, night=True)
+            unit.fail_read(
+                1007, ModbusTimeoutError("status readback failed"), register_type="coil"
+            )
+
+    monkeypatch.setattr(unit, "write_register", write)
+    monkeypatch.setattr(data_model, "OPERATING_MODE_VERIFY_TIMEOUT", 0.0)
+
+    with pytest.raises(TrovisWriteVerificationError, match="status coils"):
+        await circuit.set_mode(OperatingMode.NIGHT)
+    assert mode_writes == 1
+    assert circuit.effective_operating_mode is None
+
+
+async def test_legacy_mode_external_automatic_and_rk4_do_not_write(
+    trovis: Trovis557x,
+    unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Do not assume that unavailable DHW or technical AUTO modes can be verified."""
+    circuit = _legacy_circuit(unit)
+    device = Trovis557x(unit, model=5578, excluded_registers={76})
+
+    async def unexpected_write(*args: object) -> None:
+        pytest.fail(f"Unexpected write: {args!r}")
+
+    monkeypatch.setattr(unit, "write_register", unexpected_write)
+    monkeypatch.setattr(unit, "write_coil", unexpected_write)
+
+    with pytest.raises(TrovisValueValidationError, match="only Standby, Day and Night"):
+        await circuit.set_mode(OperatingMode.AUTOMATIC)
+    with pytest.raises(TrovisValueValidationError, match="required status coils"):
+        await device.rk4.set_mode(OperatingMode.DAY)
+
+
+async def test_legacy_select_state_follows_polls_and_autark(
+    trovis: Trovis557x,
+    unit: MockModbusUnit,
+) -> None:
+    """The derived control state is not a fabricated active_mode register value."""
+    circuit = _legacy_circuit(unit)
+    assert circuit.effective_operating_mode is None
+    _set_status(unit, _LEGACY_STATUS, night=True)
+    await circuit.async_update()
+    assert circuit.effective_operating_mode is OperatingMode.NIGHT
+    assert circuit.active_mode is None
+    circuit._bits["day_active"] = None
+    assert circuit.effective_operating_mode is None
+    await circuit.release_mode_control()
+    assert circuit.mode_control_autonomous is True
+    assert circuit.effective_operating_mode is None
+
+
+async def test_effective_mode_prefers_register_even_if_coils_disagree(
+    trovis: Trovis557x,
+    unit: MockModbusUnit,
+) -> None:
+    """Modern firmware never falls back to status merely due to a state mismatch."""
+    unit.holding[73] = int(OperatingMode.NIGHT)
+    _set_status(unit, _LEGACY_STATUS, day=True)
+    await trovis.rk1.async_update()
+
+    assert trovis.rk1.effective_operating_mode is OperatingMode.NIGHT
+    trovis.rk1._values["active_mode"] = None
+    assert trovis.rk1.effective_operating_mode is None
