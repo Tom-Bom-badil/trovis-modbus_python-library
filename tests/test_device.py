@@ -217,6 +217,91 @@ async def test_system_overall_status_bit_order(
     assert int(device.system_overall_status) == 255
 
 
+@pytest.mark.parametrize(
+    ("model", "system_code", "control_slots", "valve_slots", "heating_slots"),
+    (
+        (5573, 110, (1, 4), (1, 2), (1,)),
+        (55731, 19, (4,), (2,), ()),
+        (5575, 115, (1, 4), (1, 2), (1,)),
+        (5576, 71, (1, 4), (1, 2), ()),
+        (5578, 120, (1, 3, 4), (1, 2, 3), (3,)),
+        (55781, 200, (1, 3, 4), (1, 2, 3), (3,)),
+        (5579, 210, (1, 3, 4), (1, 2, 3), (1, 3)),
+    ),
+)
+async def test_dhw_valve_is_not_an_additional_heating_circuit(
+    mock_modbus_unit: MockModbusUnit,
+    model: int,
+    system_code: int,
+    control_slots: tuple[int, ...],
+    valve_slots: tuple[int, ...],
+    heating_slots: tuple[int, ...],
+) -> None:
+    """The physical DHW valve uses HR40109 without adding an Rk2 circuit."""
+    mock_modbus_unit.holding.update(HOLDING)
+    mock_modbus_unit.holding.update({0: model, 1: system_code, 106: 0, 108: 60, 110: 0})
+    mock_modbus_unit.coil.update(COILS)
+    mock_modbus_unit.coil.update({56: False, 57: True, 58: False, 59: False, 60: False})
+
+    device = Trovis557x(mock_modbus_unit, model=model)
+    await device.async_update()
+
+    assert device.configuration_supported_by_model is True
+    assert device.control_circuit_indices == control_slots
+    assert device.room_heating_circuit_indices == heating_slots
+    assert device.control_circuit_role(2) is ControlCircuitRole.UNUSED
+    assert device.valve_control_circuit_indices == valve_slots
+    assert device.rk2.is_field_readable("valve_setpoint")
+    assert device.rk2.resolved_fields["valve_setpoint"].address == 108
+    assert device.rk2.valve_setpoint == 60
+    assert device.system_overall_status == SystemOverallStatus.RK2_VALVE_OPEN
+
+    mock_modbus_unit.holding[108] = 0
+    await device.async_update()
+    assert device.system_overall_status == SystemOverallStatus.NONE
+
+
+async def test_unused_rk2_valve_is_not_counted_without_dhw_assignment(
+    mock_modbus_unit: MockModbusUnit,
+) -> None:
+    mock_modbus_unit.holding.update(HOLDING)
+    mock_modbus_unit.holding.update({1: 21, 106: 0, 108: 60})
+    mock_modbus_unit.coil.update(COILS)
+    mock_modbus_unit.coil.update({56: False, 57: True, 58: False, 59: False, 60: False})
+    device = Trovis557x(mock_modbus_unit, model=5579)
+    await device.async_update()
+
+    assert device.control_circuit_indices == (1, 4)
+    assert device.valve_control_circuit_indices == (1,)
+    assert device.rk2.valve_setpoint == 60
+    assert device.system_overall_status == SystemOverallStatus.NONE
+
+
+async def test_dhw_valve_respects_register_exclusions(
+    mock_modbus_unit: MockModbusUnit,
+) -> None:
+    mock_modbus_unit.holding.update(HOLDING)
+    mock_modbus_unit.holding.update({0: 5573, 1: 110, 106: 0, 108: 60})
+    mock_modbus_unit.coil.update(COILS)
+    mock_modbus_unit.coil.update({56: False, 57: False, 59: False, 60: False})
+    device = Trovis557x(mock_modbus_unit, model=5573, excluded_registers={108})
+    await device.async_update()
+
+    assert device.valve_control_circuit_indices == (1, 2)
+    assert not device.rk2.is_field_readable("valve_setpoint")
+    assert device.rk2.valve_setpoint is None
+    assert device.system_overall_status == SystemOverallStatus.NONE
+
+
+def test_valve_slots_preserve_unknown_topology_fallback(
+    mock_modbus_unit: MockModbusUnit,
+) -> None:
+    device = Trovis557x(mock_modbus_unit, model=5576)
+    assert device.configuration_topology is None
+    assert device.control_circuit_indices == (1, 2, 4)
+    assert device.valve_control_circuit_indices == (1, 2)
+
+
 async def test_independent_component_update(trovis: Trovis557x) -> None:
     """A sub-system refreshes on its own, without the rest."""
     await trovis.rk4.async_update()

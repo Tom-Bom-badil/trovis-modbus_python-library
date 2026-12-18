@@ -543,6 +543,19 @@ class Trovis557x:
         )
 
     @property
+    def valve_control_circuit_indices(self) -> tuple[int, ...]:
+        """Return physical valve slots enabled by model and hydronic topology."""
+        topology = self.configuration_topology
+        if topology is None:
+            return tuple(index for index in self.control_circuit_indices if index <= 3)
+
+        return tuple(
+            index
+            for index in topology.valve_control_circuit_indices
+            if index <= len(self._control_circuits)
+        )
+
+    @property
     def room_heating_circuit_indices(self) -> tuple[int, ...]:
         """Return Rk1-Rk3 slots whose hydronic role is room heating."""
         return tuple(
@@ -977,19 +990,18 @@ class Trovis557x:
             SystemOverallStatus.UP3_RUNNING,
         )
 
-        for index in self.control_circuit_indices:
-            if index > 3:
-                continue
-
-            circuit = self._control_circuits[index - 1]
-            valve_setpoint = circuit.valve_setpoint
-            pump_running = circuit.pump_running
-
+        for index in self.valve_control_circuit_indices:
+            valve_setpoint = self._control_circuits[index - 1].valve_setpoint
             if valve_setpoint is not None:
                 known_state = True
                 if valve_setpoint != 0:
                     status |= valve_flags[index - 1]
 
+        for index in self.control_circuit_indices:
+            if index > 3:
+                continue
+
+            pump_running = self._control_circuits[index - 1].pump_running
             if pump_running is not None:
                 known_state = True
                 if pump_running is True:

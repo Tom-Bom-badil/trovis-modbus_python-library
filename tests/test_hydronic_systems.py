@@ -917,6 +917,67 @@ EXPECTED_CONTROL_CIRCUIT_ROLES = {
 }
 
 
+# Appendix A: Rk4/WW is the logical circuit, but the valve uses the Rk2
+# actuator. The code set is identical across the models that support it.
+EXPECTED_DHW_VALVE_SYSTEM_CODES = frozenset(
+    {
+        19,
+        71,
+        72,
+        81,
+        82,
+        91,
+        92,
+        95,
+        96,
+        110,
+        111,
+        112,
+        113,
+        114,
+        115,
+        116,
+        119,
+        120,
+        121,
+        122,
+        129,
+        130,
+        131,
+        132,
+        136,
+        139,
+        200,
+        210,
+        211,
+        212,
+        219,
+    }
+)
+
+
+@pytest.mark.parametrize("system_code", sorted(EXPECTED_SYSTEM_CODES))
+def test_valve_control_circuit_matrix(system_code: int) -> None:
+    topology = get_configuration_definition(system_code).topology
+    expected_dhw_slot = 2 if system_code in EXPECTED_DHW_VALVE_SYSTEM_CODES else None
+
+    assert topology.dhw_valve_control_circuit == expected_dhw_slot
+    assert topology.control_circuit_roles == EXPECTED_CONTROL_CIRCUIT_ROLES[system_code]
+    expected_valve_slots = {
+        index
+        for index, role in enumerate(EXPECTED_CONTROL_CIRCUIT_ROLES[system_code][:3], 1)
+        if role is not ControlCircuitRole.UNUSED
+    }
+    if expected_dhw_slot is not None:
+        assert topology.has_rk4
+        assert (
+            topology.control_circuit_role(expected_dhw_slot)
+            is ControlCircuitRole.UNUSED
+        )
+        expected_valve_slots.add(expected_dhw_slot)
+    assert topology.valve_control_circuit_indices == tuple(sorted(expected_valve_slots))
+
+
 def test_registry_contains_all_system_codes_from_5578_e_sources() -> None:
     assert set(HYDRONIC_CONFIGURATIONS) == EXPECTED_SYSTEM_CODES
     assert isinstance(HYDRONIC_CONFIGURATIONS, MappingProxyType)
@@ -961,6 +1022,10 @@ def test_supported_systems_do_not_exceed_model_rk_capacity() -> None:
                 if index <= 3
             )
             assert max(used_rk_slots, default=0) <= capacity
+            valve_slots = get_configuration_definition(
+                system_code
+            ).topology.valve_control_circuit_indices
+            assert max(valve_slots, default=0) <= capacity
 
 
 @pytest.mark.parametrize("system_code", sorted(EXPECTED_SYSTEM_CODES))
@@ -1041,6 +1106,7 @@ def test_unknown_system_code_is_rejected() -> None:
                 rk1_role=ControlCircuitRole.HEATING,
                 rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
                 heat_exchanger=True,
+                dhw_valve_control_circuit=2,
             ),
         ),
         (
@@ -1050,6 +1116,7 @@ def test_unknown_system_code_is_rejected() -> None:
                 rk3_role=ControlCircuitRole.HEATING,
                 rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
                 heat_exchanger=True,
+                dhw_valve_control_circuit=2,
             ),
         ),
         (
@@ -1202,6 +1269,32 @@ def test_topology_rejects_roles_on_invalid_slots(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         ConfigurationTopology(**kwargs)
+
+
+@pytest.mark.parametrize("index", (0, 4, -1, True, 2.0))
+def test_topology_rejects_invalid_dhw_valve_slot(index: int) -> None:
+    with pytest.raises(ValueError, match="DHW valve control circuit must be in range"):
+        ConfigurationTopology(
+            rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
+            dhw_valve_control_circuit=index,
+        )
+
+
+def test_dhw_valve_slot_requires_rk4() -> None:
+    with pytest.raises(ValueError, match="requires Rk4"):
+        ConfigurationTopology(
+            rk1_role=ControlCircuitRole.HEATING,
+            dhw_valve_control_circuit=2,
+        )
+
+
+def test_dhw_valve_slot_must_not_overlap_existing_circuit() -> None:
+    with pytest.raises(ValueError, match="must use an unused Rk slot"):
+        ConfigurationTopology(
+            rk2_role=ControlCircuitRole.HEATING,
+            rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
+            dhw_valve_control_circuit=2,
+        )
 
 
 def test_topology_rejects_invalid_control_circuit_index() -> None:

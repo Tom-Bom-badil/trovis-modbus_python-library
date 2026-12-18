@@ -655,6 +655,9 @@ class ConfigurationTopology:
     solar: bool = False
     buffer_tank: bool = False
     heat_exchanger: bool = False
+    # Some systems assign the Rk4/WW valve to an otherwise unused Rk1-Rk3
+    # actuator slot (manufacturer RK labels in Appendix A of the manuals).
+    dhw_valve_control_circuit: int | None = None
 
     def __post_init__(self) -> None:
         allowed_rk1_roles = {
@@ -681,6 +684,15 @@ class ConfigurationTopology:
             raise ValueError(f"unsupported role for Rk3: {self.rk3_role}")
         if self.rk4_role not in allowed_rk4_roles:
             raise ValueError(f"unsupported role for Rk4: {self.rk4_role}")
+
+        if self.dhw_valve_control_circuit is not None:
+            index = self.dhw_valve_control_circuit
+            if type(index) is not int or not 1 <= index <= 3:
+                raise ValueError("DHW valve control circuit must be in range 1..3")
+            if not self.has_rk4:
+                raise ValueError("a DHW valve control circuit requires Rk4")
+            if self.control_circuit_role(index) is not ControlCircuitRole.UNUSED:
+                raise ValueError("DHW valve control circuit must use an unused Rk slot")
 
         has_control_circuit = any(
             role is not ControlCircuitRole.UNUSED for role in self.control_circuit_roles
@@ -721,6 +733,16 @@ class ConfigurationTopology:
             index
             for index, role in enumerate(self.control_circuit_roles, start=1)
             if role is not ControlCircuitRole.UNUSED
+        )
+
+    @property
+    def valve_control_circuit_indices(self) -> tuple[int, ...]:
+        """Return the Rk1-Rk3 valve slots, including a separate DHW actuator."""
+        return tuple(
+            index
+            for index, role in enumerate(self.control_circuit_roles[:3], start=1)
+            if role is not ControlCircuitRole.UNUSED
+            or index == self.dhw_valve_control_circuit
         )
 
     @property
@@ -1064,6 +1086,7 @@ ANLAGE_1_9 = ConfigurationDefinition(
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
         heat_exchanger=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -1759,6 +1782,7 @@ ANLAGE_7_1 = ConfigurationDefinition(
         rk1_role=ControlCircuitRole.PRECONTROL,
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -1782,6 +1806,7 @@ ANLAGE_7_2 = ConfigurationDefinition(
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
         heat_exchanger=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -1809,6 +1834,7 @@ ANLAGE_8_1 = ConfigurationDefinition(
         rk1_role=ControlCircuitRole.HEATING,
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -1833,6 +1859,7 @@ ANLAGE_8_2 = ConfigurationDefinition(
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
         heat_exchanger=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -1862,6 +1889,7 @@ ANLAGE_9_1 = ConfigurationDefinition(
         rk3_role=ControlCircuitRole.HEATING,
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -1890,6 +1918,7 @@ ANLAGE_9_2 = ConfigurationDefinition(
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
         heat_exchanger=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -1917,6 +1946,7 @@ ANLAGE_9_5 = ConfigurationDefinition(
         rk3_role=ControlCircuitRole.HEATING,
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -1946,6 +1976,7 @@ ANLAGE_9_6 = ConfigurationDefinition(
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
         heat_exchanger=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -2110,6 +2141,7 @@ ANLAGE_11_0 = ConfigurationDefinition(
         rk1_role=ControlCircuitRole.HEATING,
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -2131,6 +2163,7 @@ ANLAGE_11_1 = ConfigurationDefinition(
         rk1_role=ControlCircuitRole.HEATING,
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -2155,6 +2188,7 @@ ANLAGE_11_2 = ConfigurationDefinition(
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
         heat_exchanger=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -2179,6 +2213,7 @@ ANLAGE_11_3 = ConfigurationDefinition(
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
         solar=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -2203,6 +2238,7 @@ ANLAGE_11_4 = ConfigurationDefinition(
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
         solar=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -2228,6 +2264,7 @@ ANLAGE_11_5 = ConfigurationDefinition(
         rk1_role=ControlCircuitRole.HEATING,
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -2251,6 +2288,7 @@ ANLAGE_11_6 = ConfigurationDefinition(
         rk1_role=ControlCircuitRole.HEATING,
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         heat_exchanger=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -2275,6 +2313,7 @@ ANLAGE_11_9 = ConfigurationDefinition(
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
         heat_exchanger=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -2310,6 +2349,7 @@ ANLAGE_12_0 = ConfigurationDefinition(
         rk3_role=ControlCircuitRole.HEATING,
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -2335,6 +2375,7 @@ ANLAGE_12_1 = ConfigurationDefinition(
         rk3_role=ControlCircuitRole.HEATING,
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -2363,6 +2404,7 @@ ANLAGE_12_2 = ConfigurationDefinition(
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
         heat_exchanger=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -2391,6 +2433,7 @@ ANLAGE_12_9 = ConfigurationDefinition(
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
         heat_exchanger=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -2425,6 +2468,7 @@ ANLAGE_13_0 = ConfigurationDefinition(
         rk3_role=ControlCircuitRole.HEATING,
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -2451,6 +2495,7 @@ ANLAGE_13_1 = ConfigurationDefinition(
         rk3_role=ControlCircuitRole.HEATING,
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -2480,6 +2525,7 @@ ANLAGE_13_2 = ConfigurationDefinition(
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
         heat_exchanger=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -2508,6 +2554,7 @@ ANLAGE_13_6 = ConfigurationDefinition(
         rk3_role=ControlCircuitRole.HEATING,
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         heat_exchanger=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -2537,6 +2584,7 @@ ANLAGE_13_9 = ConfigurationDefinition(
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
         heat_exchanger=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -3162,6 +3210,7 @@ ANLAGE_20_0 = ConfigurationDefinition(
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
         buffer_tank=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -3190,6 +3239,7 @@ ANLAGE_21_0 = ConfigurationDefinition(
         rk3_role=ControlCircuitRole.HEATING,
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -3216,6 +3266,7 @@ ANLAGE_21_1 = ConfigurationDefinition(
         rk3_role=ControlCircuitRole.HEATING,
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -3245,6 +3296,7 @@ ANLAGE_21_2 = ConfigurationDefinition(
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
         heat_exchanger=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
@@ -3274,6 +3326,7 @@ ANLAGE_21_9 = ConfigurationDefinition(
         rk4_role=ControlCircuitRole.DOMESTIC_HOT_WATER,
         circulation=True,
         heat_exchanger=True,
+        dhw_valve_control_circuit=2,
     ),
     functional_sensor_roles=(
         "af1",
