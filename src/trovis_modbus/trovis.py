@@ -489,6 +489,19 @@ class Trovis557x:
         all_meters = (self.wmz1, self.wmz2, self.wmz3)
         return tuple(all_meters[index - 1] for index in self.heat_meter_indices)
 
+    async def async_read_system_code(self) -> float:
+        """Read HR40002 alone and cache the result for topology resolution.
+
+        Applications can use this when the initial pooled refresh failed on
+        an unrelated optional Modbus block.
+        """
+        if not self.info.is_field_readable("system_code"):
+            raise ValueError("TROVIS system code HR40002 is excluded or unavailable")
+        value, _ = await self.info._read_datapoint_now("system_code")
+        if value is None:
+            raise ValueError("TROVIS system code HR40002 returned no value")
+        return float(value)
+
     @property
     def configuration_definition(self) -> ConfigurationDefinition | None:
         """Return the known hydronic definition reported by the controller."""
