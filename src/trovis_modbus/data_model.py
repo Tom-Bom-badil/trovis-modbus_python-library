@@ -2173,15 +2173,18 @@ def _instance_metadata(self: TrovisComponent, field: str):
 
 
 def apply_overrides(
-    device: Any, firmware: int
+    device: Any, firmware: int | None
 ) -> dict[str, tuple[tuple[str, int, int], ...]]:
     """Apply rules before read-plan creation, returning additional approved spans.
 
+    A firmware value of None permits model-only overrides.
     Per-component spans are ``(space, low, high)`` in zero-based coordinates.
     They allow an explicit added/replaced field beyond the ordinary model
     ranges, without making unrelated fields on other components readable.
     """
-    if isinstance(firmware, bool) or not isinstance(firmware, int) or firmware <= 0:
+    if firmware is not None and (
+        isinstance(firmware, bool) or not isinstance(firmware, int) or firmware <= 0
+    ):
         raise ValueError(
             "Firmware identity must be a positive integer hundredths value"
         )

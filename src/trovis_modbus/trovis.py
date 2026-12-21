@@ -218,13 +218,10 @@ class Trovis557x:
         self.wmz3 = HeatMeter(unit, index=3)
         self._writing_enabled = False
 
-        # Apply instance-local firmware field declarations BEFORE calculating
-        # readable ranges and before ComponentGroup caches its pooled plan.
-        added_ranges = (
-            apply_overrides(self, firmware_reference)
-            if firmware_reference is not None
-            else {}
-        )
+        # Apply instance-local model and firmware field declarations BEFORE
+        # calculating readable ranges and caching the pooled plan, even when
+        # the firmware identity is unknown.
+        added_ranges = apply_overrides(self, firmware_reference)
         default_register_ranges, default_coil_ranges = ranges_for_model(model)
         active_names = {
             "info",

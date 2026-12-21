@@ -38,21 +38,35 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from ..data_model import coil
 
-def get_overrides(model: int, firmware: int) -> Mapping[str, Any]:
+
+def get_overrides(model: int, firmware: int | None) -> Mapping[str, Any]:
     """Return documented overrides keyed by ``component.field`` or ``rk*.field``.
 
-    ``firmware`` is the integer hundredths value read from HR40003.
-    ``model`` can constrain future rules where model differences are verified.
+    ``firmware`` is the integer hundredths value read from HR40003, or None
+    when unknown. Model-only rules also apply when firmware is unknown.
     """
     overrides: dict[str, Any] = {}
 
     # === start override definition ====================================
 
+    # 5573 / 5573-1: one common manual-mode flag instead of per-circuit
+    # flags. CL6..8 are kept out of the model's readable address ranges.
+    if model in (5573, 55731):
+        overrides["rk*.manual_active"] = None
+        overrides["rk4.manual_active"] = None
+        overrides["controller.manual_active"] = coil(
+            5,
+            maker_key="Status_Hand",
+            maker_category="ALG-BTR",
+            description="Status Handbetrieb",
+        )
+
     # 2.51+: Outdoor temperature adaptation delay (CO5-F05/F06, HR40118)
     # Range 0.2..6.0 K/h, resolution 0.1 K/h.
     # Old / until 2.48:  Range 1..6 K/h, resolution 1 K/h.
-    if firmware >= 251:
+    if firmware is not None and firmware >= 251:
         overrides["controller.outdoor_temperature_delay"] = {
             "min_value": 0.2,
             "step": 0.1,

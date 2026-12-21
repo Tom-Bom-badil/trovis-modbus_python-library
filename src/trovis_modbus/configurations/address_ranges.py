@@ -147,6 +147,12 @@ COIL_RANGES_2_RK = _cl_ranges(
 )
 
 
+# The 5573 family has one common manual-mode coil (CL5). CL6..8 are
+# not documented and can cause timeouts on 5573-1. Preserve the gap even
+# when polling adjacent valid coils (CL1..5 and CL9).
+COIL_RANGES_5573_55731 = (*_cl_ranges((1, 5), (9, 9)), *COIL_RANGES_2_RK[1:])
+
+
 # TROVIS 5578 Rev. 2.62 final.
 # Also used as the initial safe profile for 5578-E and 5579.
 REGISTER_RANGES_3_RK = _hr_ranges(
@@ -296,7 +302,7 @@ def ranges_for_model(
 ]:
     """Return register and coil ranges for a TROVIS model."""
     if model in {5573, 55731}:
-        return REGISTER_RANGES_2_RK, COIL_RANGES_2_RK
+        return REGISTER_RANGES_2_RK, COIL_RANGES_5573_55731
     if model in {5575, 5576}:
         return REGISTER_RANGES_2_RK, COIL_RANGES_5575_5576
     if model in THREE_CONTROL_CIRCUIT_MODELS:
