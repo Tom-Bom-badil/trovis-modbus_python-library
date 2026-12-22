@@ -1,0 +1,396 @@
+"""Model/firmware-specific weather compensation, independent of measurements."""
+
+from __future__ import annotations
+
+import pytest
+from modbus_connection.mock import MockModbusUnit
+
+from tests.conftest import COILS, HOLDING
+from trovis_modbus import ControlCircuitRole, HeatingCircuitControlMode, Trovis557x
+from trovis_modbus.configurations.address_ranges import (
+    control_circuit_count,
+    is_span_readable,
+    ranges_for_model,
+)
+
+MODELS = (5573, 55731, 5575, 5576, 5578, 55781, 5579)
+LEGACY_AF2_MODELS = (5576, 5578, 5579)
+
+
+def _field(index: int) -> str:
+    return f"heating_circuit_{index}_outdoor_sensor_enabled"
+
+
+def _prepare(
+    unit: MockModbusUnit,
+    *,
+    model: int = 5573,
+    firmware: int = 241,
+    system: int | None = None,
+    af1: bool = True,
+    af2_rk2: bool = False,
+    af2_rk3: bool = False,
+    weather: tuple[bool, bool, bool] = (False, False, False),
+    four_point: tuple[bool, bool, bool] = (True, False, False),
+) -> None:
+    unit.holding.update(HOLDING)
+    if system is None:
+        system = 60 if control_circuit_count(model) == 3 else 40
+    unit.holding.update({0: model, 1: system, 2: firmware})
+    unit.coil.update(COILS)
+    unit.coil.update(
+        {
+            1024: False,  # CO1-F01: room feedback
+            1025: af1,  # CL1026: legacy AF1
+            1034: four_point[0],  # CO1-F11
+            1224: False,  # CO2-F01
+            1225: af2_rk2,  # CL1226: legacy AF2 for Rk2
+            1226: False,  # CO2-F03: no return sensor
+            1228: True,  # CO2-F05: underfloor heating
+            1234: four_point[1],  # CO2-F11
+            1425: af2_rk3,  # CL1426: legacy AF2 for Rk3
+            1434: four_point[2],  # CO3-F11
+            2101: weather[0],  # CL2102: modern CO1-F02
+            2201: weather[1],  # CL2202: modern CO2-F02
+            2301: weather[2],  # CL2302: modern CO3-F02
+        }
+    )
+
+
+@pytest.mark.parametrize("model", (5573, 55731))
+@pytest.mark.parametrize("firmware", (214, 241, 248, 249))
+async def test_legacy_5573_family_shared_af1(
+    mock_modbus_unit: MockModbusUnit, model: int, firmware: int
+) -> None:
+    """Philipp's AKZ 4.0: Rk1 four-point, Rk2 gradient, shared AF1."""
+    _prepare(mock_modbus_unit, model=model, firmware=firmware)
+    device = Trovis557x(mock_modbus_unit, model=model, firmware_reference=firmware)
+    await device.async_update()
+
+    assert device.control_circuit_role(1) is ControlCircuitRole.HEATING
+    assert device.control_circuit_role(2) is ControlCircuitRole.HEATING
+    assert device.heating_circuit_uses_outdoor_sensor(1) is True
+    assert device.heating_circuit_uses_outdoor_sensor(2) is True
+    assert (
+        device.heating_circuit_operating_mode(1) is HeatingCircuitControlMode.FOUR_POINT
+    )
+    assert (
+        device.heating_circuit_operating_mode(2)
+        is HeatingCircuitControlMode.HEATING_CURVE
+    )
+    assert not device.functions.is_field_readable(_field(2))
+    assert device.functions.metadata_for(_field(2)) is None
+
+
+async def test_legacy_5573_curves_without_return_sensor(
+    mock_modbus_unit: MockModbusUnit,
+) -> None:
+    """Both characteristics require parameters, not a live RüF2 measurement."""
+    _prepare(mock_modbus_unit)
+    mock_modbus_unit.holding.update(
+        {
+            17: 0x7FFF,  # HR40018: RüF2 unavailable
+            1200: 500,  # Rk2 maximum flow temperature
+            1201: 200,  # minimum flow temperature
+            1202: 210,  # room setpoint day
+            1203: 180,  # room setpoint night
+            1205: 7,  # flow gradient
+            1206: 0,  # flow level
+            1208: 5,  # return gradient
+            1209: 0,  # return level
+            1210: 400,  # maximum return temperature
+            1211: 200,  # return base point
+        }
+    )
+    device = Trovis557x(mock_modbus_unit, model=5573, firmware_reference=241)
+    await device.async_update()
+
+    assert device.sensors.ruef2 is None
+    operating_mode = device.heating_circuit_operating_mode(2)
+    assert operating_mode is HeatingCircuitControlMode.HEATING_CURVE
+    for curve in ("flow", "return"):
+        for mode in ("active", "day", "night"):
+            result = device.rk2.heating_curve(
+                mode, operating_mode=operating_mode, curve=curve
+            )
+            assert result is not None
+            assert len(result) == 41
+            assert result[0] > result[-1]
+
+
+async def test_legacy_rk2_four_point_and_room_function_gating(
+    mock_modbus_unit: MockModbusUnit,
+) -> None:
+    _prepare(mock_modbus_unit, four_point=(False, True, False))
+    mock_modbus_unit.coil[1224] = True
+    device = Trovis557x(mock_modbus_unit, model=5573, firmware_reference=241)
+    await device.async_update()
+    assert (
+        device.heating_circuit_operating_mode(1)
+        is HeatingCircuitControlMode.HEATING_CURVE
+    )
+    assert (
+        device.heating_circuit_operating_mode(2) is HeatingCircuitControlMode.FOUR_POINT
+    )
+    assert device.heating_circuit_optimization_available(2) is True
+    assert device.heating_circuit_adaptation_available(2) is False
+
+    mock_modbus_unit.coil[1234] = False  # CO2-F11: gradient characteristic
+    await device.async_update()
+    assert device.heating_circuit_adaptation_available(2) is True
+
+
+@pytest.mark.parametrize("model", (5573, 55731))
+async def test_legacy_single_af1_ignores_dormant_rk2_coil(
+    mock_modbus_unit: MockModbusUnit, model: int
+) -> None:
+    _prepare(
+        mock_modbus_unit,
+        model=model,
+        af1=False,
+        af2_rk2=True,
+        weather=(True, True, True),
+    )
+    device = Trovis557x(mock_modbus_unit, model=model, firmware_reference=241)
+    await device.async_update()
+    for index in (1, 2):
+        assert device.heating_circuit_uses_outdoor_sensor(index) is False
+        assert (
+            device.heating_circuit_operating_mode(index)
+            is HeatingCircuitControlMode.FIXED_SETPOINT
+        )
+
+
+@pytest.mark.parametrize("model", LEGACY_AF2_MODELS)
+@pytest.mark.parametrize(
+    ("af1", "af2"), ((False, False), (False, True), (True, False), (True, True))
+)
+async def test_legacy_af2_models_use_shared_af1_or_own_af2(
+    mock_modbus_unit: MockModbusUnit, model: int, af1: bool, af2: bool
+) -> None:
+    _prepare(
+        mock_modbus_unit,
+        model=model,
+        af1=af1,
+        af2_rk2=af2,
+        af2_rk3=not af2,
+    )
+    device = Trovis557x(mock_modbus_unit, model=model, firmware_reference=241)
+    await device.async_update()
+
+    assert device.heating_circuit_uses_outdoor_sensor(1) is af1
+    assert device.heating_circuit_uses_outdoor_sensor(2) is (af1 or af2)
+    if control_circuit_count(model) == 3:
+        # The neighbouring circuit's AF2 flag cannot enable another Rk.
+        assert device.heating_circuit_uses_outdoor_sensor(3) is (af1 or not af2)
+    for index in range(1, control_circuit_count(model) + 1):
+        field = _field(index)
+        assert device.functions.resolved_fields[field].address == 1025 + 200 * (
+            index - 1
+        )
+
+
+@pytest.mark.parametrize(
+    ("af1", "af2", "excluded", "expected"),
+    (
+        (False, True, (1025,), True),
+        (True, False, (1225,), True),
+        (False, False, (1025,), None),
+        (True, False, (1025,), None),
+        (False, True, (1225,), None),
+        (True, True, (1025, 1225), None),
+    ),
+)
+async def test_legacy_af2_unknown_selector_is_not_false(
+    mock_modbus_unit: MockModbusUnit,
+    af1: bool,
+    af2: bool,
+    excluded: tuple[int, ...],
+    expected: bool | None,
+) -> None:
+    _prepare(mock_modbus_unit, model=5578, af1=af1, af2_rk2=af2)
+    device = Trovis557x(
+        mock_modbus_unit,
+        model=5578,
+        firmware_reference=241,
+        excluded_coils=excluded,
+    )
+    await device.async_update()
+    assert device.heating_circuit_uses_outdoor_sensor(2) is expected
+    if expected is None:
+        assert device.heating_circuit_operating_mode(2) is None
+
+
+async def test_legacy_single_af1_excluded_is_not_fixed_setpoint(
+    mock_modbus_unit: MockModbusUnit,
+) -> None:
+    _prepare(mock_modbus_unit, af2_rk2=True)
+    device = Trovis557x(
+        mock_modbus_unit,
+        model=5573,
+        firmware_reference=241,
+        excluded_coils=(1025,),
+    )
+    await device.async_update()
+    for index in (1, 2):
+        assert device.heating_circuit_uses_outdoor_sensor(index) is None
+        assert device.heating_circuit_operating_mode(index) is None
+
+
+@pytest.mark.parametrize("model", (5573, 55731, *LEGACY_AF2_MODELS))
+async def test_legacy_shared_af1_independent_of_rk1_precontrol_role(
+    mock_modbus_unit: MockModbusUnit, model: int
+) -> None:
+    _prepare(mock_modbus_unit, model=model, system=30)
+    device = Trovis557x(mock_modbus_unit, model=model, firmware_reference=241)
+    await device.async_update()
+
+    assert device.control_circuit_role(1) is ControlCircuitRole.PRECONTROL
+    assert device.heating_circuit_uses_outdoor_sensor(1) is False
+    assert device.heating_circuit_operating_mode(1) is None
+    assert device.control_circuit_role(2) is ControlCircuitRole.HEATING
+    assert device.heating_circuit_uses_outdoor_sensor(2) is True
+
+
+@pytest.mark.parametrize("model", MODELS)
+@pytest.mark.parametrize("firmware", (250, 251, 254, 262, 309))
+async def test_modern_per_circuit_weather_ignores_legacy_flags(
+    mock_modbus_unit: MockModbusUnit, model: int, firmware: int
+) -> None:
+    """The 2102/2202/2302 flags, not AF1/AF2 presence, determine modern F02."""
+    _prepare(
+        mock_modbus_unit,
+        model=model,
+        firmware=firmware,
+        af1=False,
+        af2_rk2=True,
+        af2_rk3=False,
+        weather=(True, False, True),
+        four_point=(True, True, False),
+    )
+    device = Trovis557x(mock_modbus_unit, model=model, firmware_reference=firmware)
+    await device.async_update()
+    expected = (True, False, True)
+    modes = (
+        HeatingCircuitControlMode.FOUR_POINT,
+        HeatingCircuitControlMode.FIXED_SETPOINT,
+        HeatingCircuitControlMode.HEATING_CURVE,
+    )
+    _, base_ranges = ranges_for_model(model)
+    for index in range(1, control_circuit_count(model) + 1):
+        field = _field(index)
+        address = 2001 + 100 * index  # PDU; CL2102, CL2202, CL2302
+        assert is_span_readable(address, 1, base_ranges)
+        assert device.functions.is_field_readable(field)
+        assert device.functions.resolved_fields[field].address == address
+        assert not device.functions.require_metadata_for(field).writable
+        assert device.heating_circuit_uses_outdoor_sensor(index) is expected[index - 1]
+        assert device.heating_circuit_operating_mode(index) is modes[index - 1]
+    if control_circuit_count(model) == 2:
+        assert not device.functions.is_field_readable(_field(3))
+
+
+@pytest.mark.parametrize("model", MODELS)
+async def test_modern_rk2_own_weather_and_room_function_gating(
+    mock_modbus_unit: MockModbusUnit, model: int
+) -> None:
+    _prepare(
+        mock_modbus_unit,
+        model=model,
+        firmware=262,
+        af1=True,
+        af2_rk2=False,
+        weather=(False, True, False),
+    )
+    mock_modbus_unit.coil[1224] = True  # Rk2 room feedback
+    device = Trovis557x(mock_modbus_unit, model=model, firmware_reference=262)
+    await device.async_update()
+    assert device.heating_circuit_uses_outdoor_sensor(1) is False
+    assert device.heating_circuit_uses_outdoor_sensor(2) is True
+    assert device.heating_circuit_optimization_available(2) is True
+    assert device.heating_circuit_adaptation_available(2) is True
+    assert (
+        device.heating_circuit_operating_mode(2)
+        is HeatingCircuitControlMode.HEATING_CURVE
+    )
+
+
+@pytest.mark.parametrize("model", MODELS)
+async def test_modern_unreadable_selector_never_falls_back_to_old_flags(
+    mock_modbus_unit: MockModbusUnit, model: int
+) -> None:
+    _prepare(
+        mock_modbus_unit,
+        model=model,
+        firmware=262,
+        af1=True,
+        af2_rk2=True,
+        weather=(True, True, True),
+    )
+    device = Trovis557x(
+        mock_modbus_unit,
+        model=model,
+        firmware_reference=262,
+        excluded_coils=(2201,),
+    )
+    await device.async_update()
+    assert not device.functions.is_field_readable(_field(2))
+    assert device.heating_circuit_uses_outdoor_sensor(2) is None
+    assert device.heating_circuit_operating_mode(2) is None
+    for event in mock_modbus_unit.read_events:
+        if event.register_type == "coil":
+            assert not event.address <= 2201 < event.address + event.count
+
+
+@pytest.mark.parametrize("firmware", (241, 262))
+async def test_unused_rk2_stays_unused(
+    mock_modbus_unit: MockModbusUnit, firmware: int
+) -> None:
+    _prepare(mock_modbus_unit, firmware=firmware, system=10, weather=(True, True, True))
+    device = Trovis557x(mock_modbus_unit, model=5573, firmware_reference=firmware)
+    await device.async_update()
+    assert device.control_circuit_role(2) is ControlCircuitRole.UNUSED
+    assert device.heating_circuit_uses_outdoor_sensor(2) is False
+    assert device.heating_circuit_operating_mode(2) is None
+
+
+async def test_modern_and_legacy_instance_descriptors_are_isolated(
+    mock_modbus_unit: MockModbusUnit,
+) -> None:
+    older = Trovis557x(mock_modbus_unit, model=5573, firmware_reference=241)
+    newer = Trovis557x(mock_modbus_unit, model=5573, firmware_reference=254)
+    unknown = Trovis557x(mock_modbus_unit, model=5573)
+    assert older.functions.resolved_fields[_field(1)].address == 1025
+    assert not older.functions.is_field_readable(_field(2))
+    assert newer.functions.resolved_fields[_field(1)].address == 2101
+    assert newer.functions.resolved_fields[_field(2)].address == 2201
+    assert unknown.functions.resolved_fields[_field(1)].address == 1025
+    assert unknown.functions.resolved_fields[_field(2)].address == 1225
+
+
+@pytest.mark.parametrize(
+    ("model", "firmware"), ((5575, 241), (5573, None), (5578, None))
+)
+async def test_unverified_legacy_profile_retains_previous_selector(
+    mock_modbus_unit: MockModbusUnit, model: int, firmware: int | None
+) -> None:
+    # No model-specific legacy 5575 list, or no established firmware identity.
+    _prepare(mock_modbus_unit, model=model, af1=True, af2_rk2=False)
+    device = Trovis557x(mock_modbus_unit, model=model, firmware_reference=firmware)
+    await device.async_update()
+    assert device.functions.resolved_fields[_field(2)].address == 1225
+    assert device.heating_circuit_uses_outdoor_sensor(2) is False
+
+
+@pytest.mark.parametrize("firmware", (241, 254))
+async def test_async_create_uses_identity_firmware(
+    mock_modbus_unit: MockModbusUnit, firmware: int
+) -> None:
+    _prepare(mock_modbus_unit, firmware=firmware, weather=(True, True, False))
+    device = await Trovis557x.async_create(mock_modbus_unit, model=5573)
+    await device.async_update()
+    assert device.firmware_reference == firmware
+    assert (
+        device.heating_circuit_operating_mode(2)
+        is HeatingCircuitControlMode.HEATING_CURVE
+    )

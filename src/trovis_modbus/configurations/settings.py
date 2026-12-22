@@ -6,6 +6,16 @@ from ..data_model import TrovisComponent, coil, integer
 
 SENSOR_OR_BINARY_INPUT_NUMBERS = (1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 15, 16, 17)
 
+# SAMSON's layout_expert.xml switches from physical outdoor sensor selection
+# to circuit-specific weather compensation at HR40003 = 250. The manuals
+# document the semantic change in the 2.48 -> 2.51 release transition.
+WEATHER_COMPENSATION_FIRMWARE = 250
+LEGACY_SHARED_AF1_MODELS = frozenset({5573, 55731})
+# The 5575 can receive AF2 over the device bus, but we have no model-specific
+# legacy coil list. Keep its existing legacy selector path for now.
+# The 5578-E's documented firmware history starts at 2.50.
+LEGACY_AF2_MODELS = frozenset({5576, 5578, 5579})
+
 
 def _sensor_binary_selector(cl_number: int, input_number: int):
     """Create a read-only CO8 selector for sensor or binary-input mode."""
@@ -100,21 +110,21 @@ class Functions(TrovisComponent):
         1026,
         maker_key="FB02_AF1",
         maker_category="CON-AT",
-        description="Outdoor sensor for Rk1 enabled",
+        description="Legacy AF1 outdoor sensor selector",
     )
 
     heating_circuit_2_outdoor_sensor_enabled = _function_selector(
         1226,
         maker_key="FB02_AF2",
         maker_category="CON-AT",
-        description="Outdoor sensor for Rk2 enabled",
+        description="Legacy AF2 outdoor sensor selector for Rk2",
     )
 
     heating_circuit_3_outdoor_sensor_enabled = _function_selector(
         1426,
         maker_key="FB02_AF2_Rk3",
         maker_category="CON-AT",
-        description="Outdoor sensor for Rk3 enabled",
+        description="Legacy AF2 outdoor sensor selector for Rk3",
     )
 
     heating_circuit_1_four_point_characteristic_enabled = _function_selector(
@@ -191,7 +201,13 @@ class Functions(TrovisComponent):
         return getattr(self, field)
 
     def heating_circuit_uses_outdoor_sensor(self, index: int) -> bool | None:
-        """Return whether Rk1 through Rk3 uses an outdoor sensor."""
+        """Return the firmware-specific raw outdoor/COx-F02 selector.
+
+        On legacy firmware this is a physical sensor selector; the device
+        resolves the shared AF1 and optional AF2 flags into the effective
+        weather-compensation state. On newer firmware the override maps the
+        same logical field to the circuit's independent F02 selector.
+        """
         if not 1 <= index <= 3:
             raise ValueError("heating circuit index must be in range 1..3")
 

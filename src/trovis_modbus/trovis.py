@@ -31,7 +31,13 @@ from .configurations.sensor_variants import (
     SensorVariantStatus,
     resolve_sensor_variants,
 )
-from .configurations.settings import Functions, Parameters
+from .configurations.settings import (
+    LEGACY_AF2_MODELS,
+    LEGACY_SHARED_AF1_MODELS,
+    WEATHER_COMPENSATION_FIRMWARE,
+    Functions,
+    Parameters,
+)
 from .configurations.trovis_models import get_model_definition_for_reported_model
 from .data_model import (
     DEFAULT_WRITE_ACCESS_CODE,
@@ -577,14 +583,33 @@ class Trovis557x:
     def heating_circuit_uses_outdoor_sensor(self, index: int) -> bool | None:
         """Return whether one room-heating Rk uses weather compensation.
 
-        ``True`` means the same circuit's COx -> F02 is active. Non-heating
-        circuit roles do not have a heating-curve mode and therefore return
-        ``False`` even if a dormant function coil happens to be set.
+        Newer firmware has an independent COx -> F02 selector per Rk.
+        On legacy firmware the outdoor sensor selection is used instead:
+        AF1 is shared and the larger controllers can select AF2 for Rk2/Rk3.
+        Unreadable selectors remain unknown unless another applicable
+        selector conclusively establishes weather compensation.
+        Non-heating circuit roles return ``False``.
         """
         if not 1 <= index <= len(self._control_circuits):
             raise ValueError(f"Rk{index} is not available on this controller")
         if self.control_circuit_role(index) is not ControlCircuitRole.HEATING:
             return False
+        if (
+            index > 1
+            and self.firmware_reference is not None
+            and self.firmware_reference < WEATHER_COMPENSATION_FIRMWARE
+        ):
+            if self.model in LEGACY_SHARED_AF1_MODELS:
+                # Read the raw flag even if Rk1 is a precontrol circuit.
+                return self.functions.heating_circuit_uses_outdoor_sensor(1)
+            if self.model in LEGACY_AF2_MODELS:
+                af1 = self.functions.heating_circuit_uses_outdoor_sensor(1)
+                af2 = self.functions.heating_circuit_uses_outdoor_sensor(index)
+                if af1 is True or af2 is True:
+                    return True
+                if af1 is False and af2 is False:
+                    return False
+                return None
         return self.functions.heating_circuit_uses_outdoor_sensor(index)
 
     def heating_circuit_uses_room_feedback(self, index: int) -> bool | None:
@@ -736,8 +761,8 @@ class Trovis557x:
     ) -> HeatingCircuitControlMode | None:
         """Return the active setpoint-generation mode for one heating circuit.
 
-        COx -> F02 disables weather compensation and selects fixed set point
-        control. With weather compensation active, COx -> F11 selects the
+        Disabled weather compensation selects fixed set point control.
+        With weather compensation active, COx -> F11 selects the
         four-point characteristic; an unavailable F11 selector retains the
         established gradient-characteristic fallback.
         """
@@ -791,7 +816,7 @@ class Trovis557x:
         )
 
     def _heating_circuit_room_function_uses_weather(self, index: int) -> bool:
-        """Return the F02 weather prerequisite for F07/F08 of the same Rk."""
+        """Return the effective weather prerequisite for F07/F08 of this Rk."""
         return self.heating_circuit_uses_outdoor_sensor(index) is True
 
     @property

@@ -39,6 +39,8 @@ from collections.abc import Mapping
 from typing import Any
 
 from ..data_model import coil
+from .address_ranges import control_circuit_count
+from .settings import LEGACY_SHARED_AF1_MODELS, WEATHER_COMPENSATION_FIRMWARE
 
 
 def get_overrides(model: int, firmware: int | None) -> Mapping[str, Any]:
@@ -62,6 +64,32 @@ def get_overrides(model: int, firmware: int | None) -> Mapping[str, Any]:
             maker_category="ALG-BTR",
             description="Status Handbetrieb",
         )
+
+    # From the 2.48 -> 2.51 transition, COx-F02 denotes weather
+    # compensation, independently of the physical AF1/AF2 selection.
+    # SAMSON's layout divides the firmware branches at 250; the 5573 2.54
+    # and 5578 2.62 coil lists document CL2102/2202(/2302).
+    if firmware is not None:
+        if firmware >= WEATHER_COMPENSATION_FIRMWARE:
+            for index in range(1, control_circuit_count(model) + 1):
+                cl_number = 2002 + 100 * index
+                maker_key = "FB02_AF1_Rk1" if index == 1 else f"FB02_AF_Rk{index}"
+                overrides[
+                    f"functions.heating_circuit_{index}_outdoor_sensor_enabled"
+                ] = coil(
+                    cl_number,
+                    writable=False,
+                    false_key="inactive",
+                    true_key="active",
+                    false_label="Inactive",
+                    true_label="Active",
+                    maker_key=maker_key,
+                    maker_category="CON-AT",
+                    description=f"Weather compensation for Rk{index} enabled",
+                )
+        elif model in LEGACY_SHARED_AF1_MODELS:
+            # There is no independent legacy AF2 selector on the 5573 family.
+            overrides["functions.heating_circuit_2_outdoor_sensor_enabled"] = None
 
     # 2.51+: Outdoor temperature adaptation delay (CO5-F05/F06, HR40118)
     # Range 0.2..6.0 K/h, resolution 0.1 K/h.
