@@ -755,7 +755,8 @@ async def _async_write_access_state(
 
     A write timeout is ambiguous: the controller may have applied the value and
     only the response may have been lost. Therefore every attempt is followed by
-    a targeted readback before another write is sent.
+    a targeted readback before another write is sent. Only repeat a reset
+    when the controller explicitly reports that access is still enabled.
     """
     address = register_address(WRITE_ACCESS_REGISTER)
     last_timeout: ModbusTimeoutError | None = None
@@ -769,8 +770,7 @@ async def _async_write_access_state(
         except ModbusTimeoutError as err:
             last_timeout = err
             _LOGGER.debug(
-                "TROVIS write-access %s timed out on attempt %d/%d; "
-                "checking HR40145 before retrying",
+                "TROVIS write-access %s timed out on attempt %d/%d; checking HR40145",
                 action,
                 attempt + 1,
                 WRITE_RETRIES + 1,
@@ -783,6 +783,10 @@ async def _async_write_access_state(
         try:
             (readback,) = await unit.read_holding_registers(address, 1)
         except ModbusTimeoutError as err:
+            if not enabled:
+                raise TrovisWriteAccessError(
+                    "Could not verify TROVIS write access after reset"
+                ) from err
             last_timeout = err
             _LOGGER.debug(
                 "TROVIS write-access %s readback timed out on attempt %d/%d",

@@ -1,0 +1,67 @@
+"""Verify the HR40145 reset and its retry boundaries."""
+
+from unittest.mock import AsyncMock, call
+
+import pytest
+from modbus_connection import ModbusTimeoutError
+from modbus_connection.mock import MockModbusUnit
+
+from trovis_modbus import Trovis557x, TrovisWriteAccessError
+
+
+@pytest.mark.parametrize("lost_ack", [False, True])
+async def test_no_reset_replay_after_readback_timeout(
+    trovis: Trovis557x,
+    unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+    lost_ack: bool,
+) -> None:
+    """An unavailable readback cannot tell us whether the reset took effect."""
+    await trovis.async_enable_writing()
+    write = AsyncMock(side_effect=ModbusTimeoutError() if lost_ack else None)
+    timeout = ModbusTimeoutError("readback")
+    read = AsyncMock(side_effect=timeout)
+    monkeypatch.setattr(unit, "write_register", write)
+    monkeypatch.setattr(unit, "read_holding_registers", read)
+
+    with pytest.raises(TrovisWriteAccessError) as exc:
+        await trovis.async_disable_writing()
+
+    write.assert_awaited_once_with(144, 0)
+    read.assert_awaited_once_with(144, 1)
+    assert exc.value.__cause__ is timeout
+    assert trovis.writing_enabled is False
+
+
+@pytest.mark.parametrize("responses", [([0],), ([1], [0])])
+async def test_reset_after_lost_ack_uses_readback(
+    trovis: Trovis557x,
+    unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+    responses: tuple[list[int], ...],
+) -> None:
+    """A confirmed reset is final. A confirmed mismatch still allows a retry."""
+    await trovis.async_enable_writing()
+    write = AsyncMock(side_effect=[ModbusTimeoutError(), None])
+    read = AsyncMock(side_effect=responses)
+    monkeypatch.setattr(unit, "write_register", write)
+    monkeypatch.setattr(unit, "read_holding_registers", read)
+
+    await trovis.async_disable_writing()
+
+    assert write.await_args_list == [call(144, 0)] * len(responses)
+    assert read.await_args_list == [call(144, 1)] * len(responses)
+    assert trovis.writing_enabled is False
+
+
+async def test_enable_still_retries_after_readback_timeout(
+    trovis: Trovis557x, unit: MockModbusUnit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An enable operation keeps its original retry policy."""
+    read = AsyncMock(side_effect=[ModbusTimeoutError(), [1]])
+    monkeypatch.setattr(unit, "read_holding_registers", read)
+
+    await trovis.async_enable_writing()
+
+    assert read.await_count == 2
+    assert trovis.writing_enabled is True
