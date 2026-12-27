@@ -42,6 +42,10 @@ from ..data_model import coil
 from .address_ranges import control_circuit_count
 from .settings import LEGACY_SHARED_AF1_MODELS, WEATHER_COMPENSATION_FIRMWARE
 
+# PA1 lower limits from the 5573 register tables (2.14 and 2.54)
+# and EB 5573 (2.3x), section 6.4, with confirmed addresses on 2.33.
+RK1_OUTDOOR_MINIMUM_5573 = {214: -20, 233: -50, 254: -30}
+
 
 def get_overrides(model: int, firmware: int | None) -> Mapping[str, Any]:
     """Return documented overrides keyed by ``component.field`` or ``rk*.field``.
@@ -64,6 +68,11 @@ def get_overrides(model: int, firmware: int | None) -> Mapping[str, Any]:
             maker_category="ALG-BTR",
             description="Status Handbetrieb",
         )
+
+    if model == 5573 and firmware in RK1_OUTDOOR_MINIMUM_5573:
+        minimum = RK1_OUTDOOR_MINIMUM_5573[firmware]
+        for field in ("rk1.outdoor_cutoff_night", "rk1.outdoor_activation_day"):
+            overrides[field] = {"min_value": minimum, "raw_min": minimum * 10}
 
     # From the 2.48 -> 2.51 transition, COx-F02 denotes weather
     # compensation, independently of the physical AF1/AF2 selection.

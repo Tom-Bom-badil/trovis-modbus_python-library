@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, Literal
 
 from ..data_model import (
     DEFAULT_WRITE_ACCESS_CODE,
@@ -19,7 +20,11 @@ from ..enums import (
     OperatingMode,
     PumpControlMode,
 )
+from ..exceptions import TrovisValueValidationError
 from ..heating_curve import HeatingCurveParameters, calculate_heating_curve
+
+if TYPE_CHECKING:
+    from modbus_connection import ModbusUnit
 
 
 class HeatingCircuit(TrovisComponent):
@@ -821,3 +826,75 @@ class HeatingCircuit(TrovisComponent):
     async def set_room_setpoint_night(self, celsius: float) -> None:
         """Set the night room setpoint (°C)."""
         await self.async_write_datapoint("room_setpoint_night", celsius)
+
+
+class HeatingCircuit5573Rk1(HeatingCircuit):
+    """PA1 thresholds on verified 5573 revisions. No inferred circuit stride."""
+
+    outdoor_cutoff_day = temperature(
+        41036,
+        writable=True,
+        min_value=0,
+        max_value=50,
+        raw_min=0,
+        raw_max=500,
+        step=0.1,
+        digits=1,
+        maker_key="AT_Aus_Nennb_Rk1",
+        maker_category="SOL-SON",
+        description="AT-Abschaltwert Nennbetrieb Rk1",
+    )
+    outdoor_cutoff_night = temperature(
+        41037,
+        writable=True,
+        min_value=-20,
+        max_value=50,
+        raw_min=-200,
+        raw_max=500,
+        step=0.1,
+        digits=1,
+        maker_key="AT_Aus_Reduz_Rk1",
+        maker_category="SOL-SON",
+        description="AT-Abschaltwert Reduzierbetrieb Rk1",
+    )
+    outdoor_activation_day = temperature(
+        41038,
+        writable=True,
+        min_value=-20,
+        max_value=5,
+        raw_min=-200,
+        raw_max=50,
+        step=0.1,
+        digits=1,
+        maker_key="AT_Ein_Nennb_Rk1",
+        maker_category="SOL-SON",
+        description="AT-Einschaltwert Nennbetrieb Rk1",
+    )
+
+    outdoor_thresholds = frozenset(
+        {"outdoor_cutoff_day", "outdoor_cutoff_night", "outdoor_activation_day"}
+    )
+
+    def __init__(self, unit: ModbusUnit, *, available: Callable[[], bool]) -> None:
+        super().__init__(unit, index=1)
+        self._thresholds_available = available
+
+    def _check_threshold(self, field: str) -> None:
+        if field in self.outdoor_thresholds and (
+            not self.is_field_readable(field) or not self._thresholds_available()
+        ):
+            raise TrovisValueValidationError("Rk1 outdoor threshold unavailable")
+
+    async def async_write_datapoint(
+        self, field: str, value: Any, *, access_code: int = DEFAULT_WRITE_ACCESS_CODE
+    ) -> bool:
+        """Reject unavailable thresholds before refreshing write access."""
+        self._check_threshold(field)
+        return await super().async_write_datapoint(
+            field, value, access_code=access_code
+        )
+
+    async def write(self, field: str, value: Any) -> None:
+        """Recheck the latest weather-control state before each register write."""
+        self._check_threshold(field)
+        await super().write(field, value)

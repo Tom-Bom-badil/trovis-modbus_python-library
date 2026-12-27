@@ -26,6 +26,7 @@ from .configurations.hydronic_systems import (
     ConfigurationTopology,
     get_configuration_definition,
 )
+from .configurations.overrides import RK1_OUTDOOR_MINIMUM_5573
 from .configurations.sensor_variants import (
     SensorVariantResolution,
     SensorVariantStatus,
@@ -65,6 +66,7 @@ from .subsystems import (
     Sensors,
     SolarCircuit,
 )
+from .subsystems.circuit_heating import HeatingCircuit5573Rk1
 from .utils import TrovisIdentity, async_read_identity
 
 if TYPE_CHECKING:
@@ -213,7 +215,11 @@ class Trovis557x:
         self.parameters = Parameters(unit)
         self.sensors = Sensors(unit)
 
-        self.rk1 = HeatingCircuit(unit, index=1)
+        self.rk1 = (
+            HeatingCircuit5573Rk1(unit, available=lambda: self.has_rk1_outdoor_cutoffs)
+            if model == 5573 and firmware_reference in RK1_OUTDOOR_MINIMUM_5573
+            else HeatingCircuit(unit, index=1)
+        )
         self.rk2 = HeatingCircuit(unit, index=2)
         self.rk3 = HeatingCircuit(unit, index=3)
         self.rk4 = DomesticHotWater(unit)
@@ -818,6 +824,25 @@ class Trovis557x:
     def _heating_circuit_room_function_uses_weather(self, index: int) -> bool:
         """Return the effective weather prerequisite for F07/F08 of this Rk."""
         return self.heating_circuit_uses_outdoor_sensor(index) is True
+
+    @property
+    def has_rk1_outdoor_cutoffs(self) -> bool:
+        """Return whether any PA1 outdoor threshold applies to Rk1.
+
+        Individual fields may be excluded. Check rk1.is_field_readable()
+        before exposing each control.
+        """
+        return (
+            isinstance(self.rk1, HeatingCircuit5573Rk1)
+            and self.info.model_code == self.model
+            and self.firmware_reference is not None
+            and self.info.firmware_version == f"{self.firmware_reference / 100:.2f}"
+            and self.configuration_supported_by_model is True
+            and self.heating_circuit_uses_outdoor_sensor(1) is True
+            and not self.rk1.outdoor_thresholds.isdisjoint(
+                self.rk1.readable_field_names
+            )
+        )
 
     @property
     def has_rk4(self) -> bool:

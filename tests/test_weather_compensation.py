@@ -6,7 +6,12 @@ import pytest
 from modbus_connection.mock import MockModbusUnit
 
 from tests.conftest import COILS, HOLDING
-from trovis_modbus import ControlCircuitRole, HeatingCircuitControlMode, Trovis557x
+from trovis_modbus import (
+    ControlCircuitRole,
+    HeatingCircuitControlMode,
+    Trovis557x,
+    TrovisValueValidationError,
+)
 from trovis_modbus.configurations.address_ranges import (
     control_circuit_count,
     is_span_readable,
@@ -394,3 +399,97 @@ async def test_async_create_uses_identity_firmware(
         device.heating_circuit_operating_mode(2)
         is HeatingCircuitControlMode.HEATING_CURVE
     )
+
+
+@pytest.mark.parametrize(("firmware", "minimum"), ((214, -20), (233, -50), (254, -30)))
+async def test_rk1_outdoor_thresholds(
+    mock_modbus_unit: MockModbusUnit, firmware: int, minimum: int
+) -> None:
+    """PA1 thresholds use signed tenths and firmware-specific lower limits."""
+    _prepare(
+        mock_modbus_unit, firmware=firmware, system=21, weather=(True, False, False)
+    )
+    device = Trovis557x(mock_modbus_unit, model=5573, firmware_reference=firmware)
+    mock_modbus_unit.holding.update({1035: 225, 1036: 155, 1037: 0x10000 - 150})
+    await device.async_update()
+    assert device.has_rk1_outdoor_cutoffs
+    assert device.rk1.outdoor_cutoff_day == 22.5
+    assert device.rk1.outdoor_cutoff_night == 15.5
+    assert device.rk1.outdoor_activation_day == -15
+
+    for field, address, lo, hi in (
+        ("outdoor_cutoff_day", 1035, 0, 50),
+        ("outdoor_cutoff_night", 1036, minimum, 50),
+        ("outdoor_activation_day", 1037, minimum, 5),
+    ):
+        metadata = device.rk1.require_metadata_for(field)
+        assert metadata.writable
+        limits = metadata.number
+        assert limits is not None
+        assert (limits.min_value, limits.max_value, limits.step) == (lo, hi, 0.1)
+        assert (limits.raw_min, limits.raw_max) == (lo * 10, hi * 10)
+        assert not device.rk2.is_field_readable(field)
+        assert not device.rk3.is_field_readable(field)
+        assert await device.rk1.async_write_datapoint(field, lo + 0.1)
+        for value in (lo - 0.1, hi + 0.1):
+            with pytest.raises(TrovisValueValidationError):
+                await device.rk1.async_write_datapoint(field, value)
+        assert mock_modbus_unit.holding[address] == (lo * 10 + 1) & 0xFFFF
+
+
+@pytest.mark.parametrize(
+    ("model", "firmware"), ((5573, None), (5573, 234), (55731, 233), (5578, 233))
+)
+def test_rk1_outdoor_thresholds_require_verified_profile(
+    mock_modbus_unit: MockModbusUnit, model: int, firmware: int | None
+) -> None:
+    device = Trovis557x(mock_modbus_unit, model=model, firmware_reference=firmware)
+    assert not device.has_rk1_outdoor_cutoffs
+    for field in (
+        "outdoor_cutoff_day",
+        "outdoor_cutoff_night",
+        "outdoor_activation_day",
+    ):
+        assert not device.rk1.is_field_readable(field)
+
+
+async def test_rk1_outdoor_thresholds_follow_weather_and_topology(
+    mock_modbus_unit: MockModbusUnit,
+) -> None:
+    _prepare(mock_modbus_unit, firmware=233, system=21)
+    device = Trovis557x(
+        mock_modbus_unit, model=5573, firmware_reference=233, excluded_registers=(1036,)
+    )
+    assert not device.has_rk1_outdoor_cutoffs
+    await device.async_update()
+    assert device.has_rk1_outdoor_cutoffs
+    assert device.rk1.is_field_readable("outdoor_cutoff_day")
+    assert not device.rk1.is_field_readable("outdoor_cutoff_night")
+    assert device.rk1.is_field_readable("outdoor_activation_day")
+    with pytest.raises(TrovisValueValidationError):
+        await device.rk1.async_write_datapoint("outdoor_cutoff_night", 10)
+
+    for registers, coils in (((1035, 1036, 1037), ()), ((), (1025,))):
+        excluded = Trovis557x(
+            mock_modbus_unit,
+            model=5573,
+            firmware_reference=233,
+            excluded_registers=registers,
+            excluded_coils=coils,
+        )
+        await excluded.async_update()
+        assert not excluded.has_rk1_outdoor_cutoffs
+
+    for address, value in ((0, 5578), (2, 234), (1, 9999), (1, 15)):
+        original = mock_modbus_unit.holding[address]
+        mock_modbus_unit.holding[address] = value
+        await device.async_update()
+        assert not device.has_rk1_outdoor_cutoffs
+        mock_modbus_unit.holding[address] = original
+
+    mock_modbus_unit.coil[1025] = False
+    await device.async_update()
+    assert not device.has_rk1_outdoor_cutoffs
+    with pytest.raises(TrovisValueValidationError):
+        await device.rk1.async_write_datapoint("outdoor_cutoff_day", 20)
+    assert not mock_modbus_unit.holding.get(144)  # no access refresh

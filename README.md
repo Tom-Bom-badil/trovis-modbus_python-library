@@ -79,6 +79,21 @@ Depending on the controller model and its configuration, `trovis-modbus` provide
 
 The exact datapoints exposed for a controller therefore reflect the capabilities and configuration of the actual installation rather than a static model-wide register list.
 
+## Rk1 outdoor temperature thresholds
+
+On the TROVIS 5573, PA1 provides separate day and night heating cutoffs
+(`rk1.outdoor_cutoff_day`, HR41036 and `rk1.outdoor_cutoff_night`, HR41037).
+In automatic mode, temperatures below `rk1.outdoor_activation_day` (HR41038)
+restore daytime heating during a scheduled setback. See
+[EB 5573, section 6.4](https://www.samsongroup.com/document/e55730de_2.3x.pdf#page=66).
+
+The supported firmware revisions are 2.14, 2.33 and 2.54. The lower limits
+for HR41037 and HR41038 are −20, −50 and −30 °C respectively. After
+`await device.async_update()`, check `device.has_rk1_outdoor_cutoffs` for a
+weather-compensated heating circuit and `device.rk1.is_field_readable(field)`
+for each individual field. Use `device.rk1.async_write_datapoint` for
+verified writes in 0.1 °C increments.
+
 ## Heat meters
 
 The read-only `HeatMeter` component covers HR46500 through HR46522 for meter 1.
