@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import time
+from typing import Any
+
+from modbus_connection import ModbusUnit
 
 from ..data_model import (
     DEFAULT_WRITE_ACCESS_CODE,
@@ -22,6 +26,7 @@ from ..enums import (
     StorageStatus,
     Weekday,
 )
+from ..exceptions import TrovisValueValidationError
 from ..utils import TemperatureRange
 
 
@@ -645,3 +650,87 @@ class DomesticHotWater(TrovisComponent):
     async def start_forced_charging(self) -> None:
         """Trigger a one-off storage charge."""
         await self.async_write_datapoint("forced_charging", True)
+
+
+class DomesticHotWater5573(DomesticHotWater):
+    """Additional CO4 settings from the 5573 lists for 2.14 and 2.54,
+    also read on 2.33. CL1830 is a setting, not a pump-running indication.
+    """
+
+    parallel_pump_operation_enabled = coil(
+        1830,
+        maker_key="FB06_Parallel_TW",
+        maker_category="CON-WW",
+        description="FB06: Pumpenparallellauf",
+    )
+    parallel_pump_abort_time = integer(
+        41834,
+        signed=False,
+        writable=True,
+        min_value=0,
+        max_value=10,
+        raw_min=0,
+        raw_max=10,
+        digits=0,
+        unit="min",
+        maker_key="Zeit_Parallel_TW",
+        maker_category="SOL-SON",
+        description="Zeit bis Abbruch Parallellauf (CO4, FB06)",
+    )
+    parallel_pump_flow_limit = temperature(
+        41835,
+        writable=True,
+        min_value=20,
+        max_value=90,
+        raw_min=200,
+        raw_max=900,
+        step=0.1,
+        digits=1,
+        maker_key="GT_Parallel_TW",
+        maker_category="SOL-SON",
+        description="VL-Grenztemperatur für Parallellauf (CO4, FB06)",
+    )
+    circulation_during_charging = coil(
+        1835,
+        writable=True,
+        maker_key="FB11_ZPbeimLaden",
+        maker_category="CON-WW",
+        description="FB11: Betrieb der ZP bei Speicherladung",
+    )
+
+    def __init__(self, unit: ModbusUnit, *, available: Callable[[str], bool]) -> None:
+        super().__init__(unit)
+        self._charging_available = available
+
+    def _check_charging_field(self, field: str, value: Any) -> None:
+        # Zero disables the time limit. Never round a partial minute to zero.
+        if field == "parallel_pump_abort_time" and (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not 0 <= value <= 10
+            or int(value) != value
+        ):
+            raise TrovisValueValidationError("Expected 0 to 10 whole minutes")
+        if field == "parallel_pump_operation_enabled":
+            raise AttributeError(f"TROVIS field {field!r} is read-only")
+        if field in (
+            "parallel_pump_abort_time",
+            "parallel_pump_flow_limit",
+            "circulation_during_charging",
+            "intermediate_heating_operation",
+            "intermediate_heating_function_enabled",
+        ) and not self._charging_available(field):
+            raise TrovisValueValidationError(f"TROVIS field {field!r} is not available")
+
+    async def write(self, field: str, value: Any) -> None:
+        self._check_charging_field(field, value)
+        await super().write(field, value)
+
+    async def async_write_datapoint(
+        self, field: str, value: Any, *, access_code: int = DEFAULT_WRITE_ACCESS_CODE
+    ) -> bool:
+        """Check topology before requesting write access as well as at write time."""
+        self._check_charging_field(field, value)
+        return await super().async_write_datapoint(
+            field, value, access_code=access_code
+        )

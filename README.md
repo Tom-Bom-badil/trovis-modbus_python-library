@@ -126,6 +126,25 @@ disables the entire composite field. Enabled slots are polled regardless of
 whether a physical meter is connected; slot readability is not presence detection.
 M-Bus configuration, read triggers and registers after HR46522 are not yet modeled.
 
+## Rk4 storage charging
+
+For TROVIS 5573 firmware 2.14, 2.33 and 2.54, check
+`device.dhw_charging_field_available(field)` after a successful update.
+It accounts for the system code and address exclusions. CO4-F06
+(`rk4.parallel_pump_operation_enabled`, CL1830) is a read-only setting.
+Read `rk1.pump_running` separately for the reported pump output.
+
+* `rk4.parallel_pump_abort_time` (HR41834) and
+  `rk4.parallel_pump_flow_limit` (HR41835) configure parallel operation.
+  Editing these limits does not enable it.
+* `rk4.circulation_during_charging` (CO4-F11, CL1835) governs the
+  controller's circulation output during storage charging.
+* For intermediate heating (CO4-F07), use `device.intermediate_heating_field`.
+  It selects CL1831 on 2.14 and 2.33. On 2.54 it prefers CL407, falling
+  back to CL1831 when CL407 is excluded. It returns `None` when unavailable.
+
+See [EB 5573, CO4](https://www.samsongroup.com/document/e55730de_2.3x.pdf#page=124).
+
 ## 👉 Testing and validation
 
 All releases of the library are tested with the following hardware setup:

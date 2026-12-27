@@ -60,6 +60,7 @@ from .subsystems import (
     Clock,
     Controller,
     DomesticHotWater,
+    DomesticHotWater5573,
     HeatingCircuit,
     HeatMeter,
     Sensors,
@@ -216,7 +217,11 @@ class Trovis557x:
         self.rk1 = HeatingCircuit(unit, index=1)
         self.rk2 = HeatingCircuit(unit, index=2)
         self.rk3 = HeatingCircuit(unit, index=3)
-        self.rk4 = DomesticHotWater(unit)
+        self.rk4 = (
+            DomesticHotWater5573(unit, available=self.dhw_charging_field_available)
+            if model == 5573 and firmware_reference in (214, 233, 254)
+            else DomesticHotWater(unit)
+        )
         self.buffer_tank = BufferTankCircuit(unit)
         self.solar = SolarCircuit(unit)
         self.wmz1 = HeatMeter(unit, index=1)
@@ -864,18 +869,71 @@ class Trovis557x:
         )
 
     @property
-    def intermediate_heating_available(self) -> bool:
-        """Return whether CO4-F07 is available for this model/system pair."""
+    def _has_dhw_charging_profile(self) -> bool:
+        """Require the current identification to match the selected CO4 layout."""
+        return (
+            isinstance(self.rk4, DomesticHotWater5573)
+            and self.info.model_code == self.model
+            and self.firmware_reference is not None
+            and self.info.firmware_version == f"{self.firmware_reference / 100:.2f}"
+        )
+
+    def dhw_charging_field_available(self, field: str) -> bool:
+        """Check charging settings independently of current pump states."""
+        definition = self.configuration_definition
+        if (
+            not self._has_dhw_charging_profile
+            or definition is None
+            or not definition.supports_model(self.model_definition.model)
+            or not self.has_rk4
+            or not self.rk4.is_field_readable(field)
+        ):
+            return False
+        if field in (
+            "intermediate_heating_function_enabled",
+            "intermediate_heating_operation",
+        ):
+            return field == self.intermediate_heating_field
+        # EB 5573, firmware 2.3x, pp. 124-125. The F06 parameters can
+        # remain readable when parallel operation itself is switched off.
+        if field in (
+            "parallel_pump_operation_enabled",
+            "parallel_pump_abort_time",
+            "parallel_pump_flow_limit",
+        ):
+            return definition.code in (21, 22, 23, 41, 45)
+        if field == "circulation_during_charging":
+            return definition.code in (11, 12, 13, 15, 16, 20, 21, 22, 23, 111, 112)
+        return False
+
+    @property
+    def intermediate_heating_field(self) -> str | None:
+        """Select one CO4-F07 field for the current model, firmware and system."""
         definition = self.configuration_definition
         if (
             definition is None
             or not definition.supports_model(self.model_definition.model)
             or not self.has_rk4
+            or not definition.supports_intermediate_heating(self.model_definition.model)
         ):
-            return False
-        if not definition.supports_intermediate_heating(self.model_definition.model):
-            return False
-        return self.rk4.is_field_readable("intermediate_heating_function_enabled")
+            return None
+        # 2.14 lists only CL1831, also verified on 2.33. 2.54 lists
+        # both addresses. A configured read range is not proof of CL407.
+        extended = isinstance(self.rk4, DomesticHotWater5573)
+        if extended and not self._has_dhw_charging_profile:
+            return None
+        if (
+            not extended or self.firmware_reference == 254
+        ) and self.rk4.is_field_readable("intermediate_heating_function_enabled"):
+            return "intermediate_heating_function_enabled"
+        if extended and self.rk4.is_field_readable("intermediate_heating_operation"):
+            return "intermediate_heating_operation"
+        return None
+
+    @property
+    def intermediate_heating_available(self) -> bool:
+        """Return whether CO4-F07 is available for this model/system pair."""
+        return self.intermediate_heating_field is not None
 
     @property
     def has_buffer_tank_circuit(self) -> bool:
