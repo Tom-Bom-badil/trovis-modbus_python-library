@@ -128,24 +128,29 @@ M-Bus configuration, read triggers and registers after HR46522 are not yet model
 
 ## Rk4 storage charging
 
-For TROVIS 5573 firmware 2.14, 2.33 and 2.54, check
-`device.dhw_charging_field_available(field)` after a successful update.
-It accounts for the system code and address exclusions. CO4-F06
-(`rk4.parallel_pump_operation_enabled`, CL1830) controls whether the
-controller may run the pumps in parallel. Read `rk1.pump_running` separately
-for the reported pump output. Use `rk4.async_write_datapoint(field, value)`
-for verified setting changes.
+After a successful update, use `device.dhw_charging_field_available(field)`
+for each setting. The check accounts for the live controller identity, system
+code, Rk4 role and individual address exclusions. Use
+`rk4.async_write_datapoint(field, value)` for verified changes.
 
-* `rk4.parallel_pump_abort_time` (HR41834) and
-  `rk4.parallel_pump_flow_limit` (HR41835) configure parallel operation.
-  Editing these limits does not enable it.
-* `rk4.circulation_during_charging` (CO4-F11, CL1835) governs the
-  controller's circulation output during storage charging.
-* For intermediate heating (CO4-F07), use `device.intermediate_heating_field`.
-  It selects CL1831 on 2.14 and 2.33. On 2.54 it prefers CL407, falling
-  back to CL1831 when CL407 is excluded. It returns `None` when unavailable.
+* CO4-F06 (`parallel_pump_operation_enabled`, CL1830) permits parallel
+  operation. Read `rk1.pump_running` separately for the reported pump output.
+* `parallel_pump_abort_time` (HR41834, 0 to 10 whole minutes) and
+  `parallel_pump_flow_limit` (HR41835, 20 to 90 °C) configure parallel
+  operation. Zero minutes disables the timeout.
+* For CO4-F07, use `device.intermediate_heating_field` to select the
+  intermediate heating setting. On supported 5573 firmware before 2.50
+  it uses CL1831. Other profiles retain CL407, with CL1831 as a fallback
+  on the families below. If unavailable, the property returns `None`.
+* CO4-F11 (`circulation_during_charging`, CL1835) governs the controller's
+  circulation output during storage charging.
 
-See [EB 5573, CO4](https://www.samsongroup.com/document/e55730de_2.3x.pdf#page=124).
+The extended layout covers 5573 from 1.80 through 2.x, 5573-1 from 2.x
+through 3.x, 5575/5576/5579 from 1.30 through 2.x, 5578 on 2.x and
+5578-E from 2.50 through 3.x. The applicable systems vary by function.
+See the CO4 tables in [EB 5573](https://www.samsongroup.com/document/e55730de_2.3x.pdf#page=124),
+[EB 5576](https://www.samsongroup.com/document/e55760de_2.6x.pdf#page=220)
+and [EB 5578](https://www.samsongroup.com/document/e55780de_2.6x.pdf#page=334).
 
 ## 👉 Testing and validation
 

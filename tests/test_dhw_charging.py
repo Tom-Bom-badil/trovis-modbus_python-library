@@ -1,4 +1,4 @@
-"""CO4 parameters and independent pump outputs on the TROVIS 5573."""
+"""CO4 parameters and independent pump outputs across the TROVIS 557x family."""
 
 from __future__ import annotations
 
@@ -11,15 +11,20 @@ from .conftest import COILS, HOLDING
 
 
 def _device(
-    unit: MockModbusUnit, firmware: int = 233, system: int = 21, **kwargs
+    unit: MockModbusUnit,
+    firmware: int = 233,
+    system: int = 21,
+    *,
+    model: int = 5573,
+    **kwargs,
 ) -> Trovis557x:
     unit.holding.update(HOLDING)
-    unit.holding.update({0: 5573, 1: system, 2: firmware, 1833: 10, 1834: 405})
+    unit.holding.update({0: model, 1: system, 2: firmware, 1833: 10, 1834: 405})
     unit.coil.update(COILS)
     unit.coil.update(
         {56: True, 59: True, 95: True, 1829: False, 1830: True, 1834: False}
     )
-    return Trovis557x(unit, model=5573, firmware_reference=firmware, **kwargs)
+    return Trovis557x(unit, model=model, firmware_reference=firmware, **kwargs)
 
 
 @pytest.mark.parametrize("firmware", (214, 233, 254))
@@ -194,3 +199,106 @@ async def test_unavailable_parallel_setting_never_requests_write_access(
         await device.rk4.async_write_datapoint("parallel_pump_operation_enabled", True)
     assert unit.holding == before
     assert unit.coil[1829] is False
+
+
+@pytest.mark.parametrize(
+    ("model", "firmware"),
+    [
+        (5573, 180),
+        (5573, 234),
+        (5573, 251),
+        (55731, 240),
+        (55731, 306),
+        (5575, 130),
+        (5575, 263),
+        (5576, 130),
+        (5576, 261),
+        (5578, 262),
+        (55781, 250),
+        (55781, 309),
+        (5579, 130),
+        (5579, 226),
+    ],
+)
+async def test_common_charging_layout(
+    unit: MockModbusUnit, model: int, firmware: int
+) -> None:
+    device = _device(unit, firmware, model=model, excluded_coils={406})
+    await device.async_update()
+    assert device.intermediate_heating_field == "intermediate_heating_operation"
+    fields = {
+        "parallel_pump_operation_enabled": (unit.coil, 1829, True),
+        "parallel_pump_abort_time": (unit.holding, 1833, 8),
+        "parallel_pump_flow_limit": (unit.holding, 1834, 46.5),
+        "intermediate_heating_operation": (unit.coil, 1830, False),
+        "circulation_during_charging": (unit.coil, 1834, True),
+    }
+    for field, (store, address, changed) in fields.items():
+        assert device.dhw_charging_field_available(field)
+        original = getattr(device.rk4, field)
+        for value in (changed, original):
+            assert await device.rk4.async_write_datapoint(field, value)
+            assert getattr(device.rk4, field) == value
+            scale = 10 if field == "parallel_pump_flow_limit" else 1
+            assert store[address] == value * scale
+    assert unit.coil[56] is True and unit.coil[59] is True
+
+
+@pytest.mark.parametrize(
+    ("model", "firmware", "system", "parallel", "circulation"),
+    [
+        (5573, 233, 41, True, False),
+        (5573, 244, 41, True, True),
+        (55731, 306, 45, True, True),
+        (5575, 260, 116, False, False),
+        (5575, 260, 101, False, False),
+        (5576, 260, 24, True, True),
+        (5576, 260, 81, True, True),
+        (5576, 260, 113, False, False),
+        (5578, 262, 61, True, True),
+        (55781, 309, 61, True, True),
+        (5579, 260, 61, False, True),
+        (5579, 260, 95, True, True),
+        (5578, 262, 120, False, False),
+        (55781, 309, 19, False, False),
+        (5579, 260, 129, False, False),
+        (5573, 251, 95, False, False),
+    ],
+)
+async def test_dhw_capabilities_by_model_and_system(
+    unit: MockModbusUnit,
+    model: int,
+    firmware: int,
+    system: int,
+    parallel: bool,
+    circulation: bool,
+) -> None:
+    device = _device(unit, firmware, system, model=model)
+    await device.async_update()
+    for field in (
+        "parallel_pump_operation_enabled",
+        "parallel_pump_abort_time",
+        "parallel_pump_flow_limit",
+    ):
+        assert device.dhw_charging_field_available(field) is parallel
+    assert (
+        device.dhw_charging_field_available("circulation_during_charging")
+        is circulation
+    )
+    if not circulation:
+        before = dict(unit.holding)
+        with pytest.raises(TrovisValueValidationError):
+            await device.rk4.async_write_datapoint("circulation_during_charging", True)
+        assert not unit.coil[1834] and unit.holding == before
+
+
+@pytest.mark.parametrize(
+    "model, firmware", [(55781, 249), (55731, 400), (5578, 300), (5575, 129)]
+)
+async def test_unverified_firmware_retains_previous_f07(
+    unit: MockModbusUnit, model: int, firmware: int
+) -> None:
+    device = _device(unit, firmware, model=model)
+    await device.async_update()
+    assert not device.dhw_charging_field_available("parallel_pump_operation_enabled")
+    assert device.intermediate_heating_field == "intermediate_heating_function_enabled"

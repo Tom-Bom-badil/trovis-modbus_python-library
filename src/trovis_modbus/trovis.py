@@ -38,7 +38,10 @@ from .configurations.settings import (
     Functions,
     Parameters,
 )
-from .configurations.trovis_models import get_model_definition_for_reported_model
+from .configurations.trovis_models import (
+    get_model_definition_for_reported_model,
+    supports_parameter_profile,
+)
 from .data_model import (
     DEFAULT_WRITE_ACCESS_CODE,
     apply_overrides,
@@ -60,7 +63,7 @@ from .subsystems import (
     Clock,
     Controller,
     DomesticHotWater,
-    DomesticHotWater5573,
+    DomesticHotWaterWithCharging,
     HeatingCircuit,
     HeatMeter,
     Sensors,
@@ -218,8 +221,10 @@ class Trovis557x:
         self.rk2 = HeatingCircuit(unit, index=2)
         self.rk3 = HeatingCircuit(unit, index=3)
         self.rk4 = (
-            DomesticHotWater5573(unit, available=self.dhw_charging_field_available)
-            if model == 5573 and firmware_reference in (214, 233, 254)
+            DomesticHotWaterWithCharging(
+                unit, available=self.dhw_charging_field_available
+            )
+            if supports_parameter_profile(model, firmware_reference)
             else DomesticHotWater(unit)
         )
         self.buffer_tank = BufferTankCircuit(unit)
@@ -872,7 +877,7 @@ class Trovis557x:
     def _has_dhw_charging_profile(self) -> bool:
         """Require the current identification to match the selected CO4 layout."""
         return (
-            isinstance(self.rk4, DomesticHotWater5573)
+            isinstance(self.rk4, DomesticHotWaterWithCharging)
             and self.info.model_code == self.model
             and self.firmware_reference is not None
             and self.info.firmware_version == f"{self.firmware_reference / 100:.2f}"
@@ -894,16 +899,17 @@ class Trovis557x:
             "intermediate_heating_operation",
         ):
             return field == self.intermediate_heating_field
-        # EB 5573, firmware 2.3x, pp. 124-125. The F06 parameters can
-        # remain readable when parallel operation itself is switched off.
+        # F06 limits remain configurable when parallel operation is off.
         if field in (
             "parallel_pump_operation_enabled",
             "parallel_pump_abort_time",
             "parallel_pump_flow_limit",
         ):
-            return definition.code in (21, 22, 23, 41, 45)
+            return definition.supports_parallel_pumps(self.model_definition.model)
         if field == "circulation_during_charging":
-            return definition.code in (11, 12, 13, 15, 16, 20, 21, 22, 23, 111, 112)
+            return definition.supports_circulation_during_charging(
+                self.model_definition.model, self.firmware_reference
+            )
         return False
 
     @property
@@ -917,14 +923,20 @@ class Trovis557x:
             or not definition.supports_intermediate_heating(self.model_definition.model)
         ):
             return None
-        # 2.14 lists only CL1831, also verified on 2.33. 2.54 lists
-        # both addresses. A configured read range is not proof of CL407.
-        extended = isinstance(self.rk4, DomesticHotWater5573)
+        # The 5573 2.14 list has only CL1831, also verified on 2.33.
+        # Keep the existing CL407 path on other layouts when readable.
+        extended = isinstance(self.rk4, DomesticHotWaterWithCharging)
         if extended and not self._has_dhw_charging_profile:
             return None
-        if (
-            not extended or self.firmware_reference == 254
-        ) and self.rk4.is_field_readable("intermediate_heating_function_enabled"):
+        legacy_5573 = (
+            extended
+            and self.model == 5573
+            and self.firmware_reference is not None
+            and self.firmware_reference < 250
+        )
+        if not legacy_5573 and self.rk4.is_field_readable(
+            "intermediate_heating_function_enabled"
+        ):
             return "intermediate_heating_function_enabled"
         if extended and self.rk4.is_field_readable("intermediate_heating_operation"):
             return "intermediate_heating_operation"

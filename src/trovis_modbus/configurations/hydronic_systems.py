@@ -410,6 +410,39 @@ _TROVIS_5570_ROOM_CONTROL_SYSTEM_CODES_BY_MODEL = MappingProxyType(
     }
 )
 
+# CO4-F06 from the model-specific function tables. The 5578 and 5578-E
+# also list 6.1 in the description of parallel pump operation.
+_PARALLEL_SMALL = frozenset({21, 22, 23, 41, 45})
+_PARALLEL_5576 = _system_codes((21, 24), (41, 45), (80, 89))
+_PARALLEL_5579 = _PARALLEL_5576 | {95, 96}
+_PARALLEL_5578 = _PARALLEL_5579 | {61}
+_PARALLEL_PUMP_SYSTEM_CODES = MappingProxyType(
+    {
+        ControllerModel.TROVIS_5573: _PARALLEL_SMALL,
+        ControllerModel.TROVIS_5573_1: _PARALLEL_SMALL,
+        ControllerModel.TROVIS_5575: _PARALLEL_SMALL,
+        ControllerModel.TROVIS_5576: _PARALLEL_5576,
+        ControllerModel.TROVIS_5578: _PARALLEL_5578,
+        ControllerModel.TROVIS_5578_E: _PARALLEL_5578,
+        ControllerModel.TROVIS_5579: _PARALLEL_5579,
+    }
+)
+
+# CO4-F11 requires Rk4. The 5573 family lists applicable systems,
+# whereas the larger controllers list exceptions. On 5575 system 11.6
+# the configurable flag has no effect.
+_CIRCULATION_5573 = _system_codes((20, 29), exact=(11, 12, 13, 15, 16, 111, 112))
+_CIRCULATION_3_RK = frozenset({19, 110, 113, 119, 120, 129, 130, 139, 210, 219})
+_CIRCULATION_EXCLUSIONS = MappingProxyType(
+    {
+        ControllerModel.TROVIS_5575: frozenset({19, 101, 110, 116, 119}),
+        ControllerModel.TROVIS_5576: frozenset({19, 110, 113, 119}),
+        ControllerModel.TROVIS_5578: _CIRCULATION_3_RK,
+        ControllerModel.TROVIS_5578_E: _CIRCULATION_3_RK,
+        ControllerModel.TROVIS_5579: _CIRCULATION_3_RK,
+    }
+)
+
 # CO4-F07 intermediate heating is only offered for selected hydronic systems.
 # Keep this as a model/system capability instead of exposing a readable dormant
 # coil. The current manuals document the 2.x and 4.1..4.5 families on all
@@ -821,6 +854,26 @@ class ConfigurationDefinition:
             model,
             frozenset(),
         )
+
+    def supports_parallel_pumps(self, model: ControllerModel) -> bool:
+        """Return whether the system has CO4-F06 and its two parameters."""
+        return (
+            self.supports_model(model)
+            and self.code in _PARALLEL_PUMP_SYSTEM_CODES[model]
+        )
+
+    def supports_circulation_during_charging(
+        self, model: ControllerModel, firmware: int | None
+    ) -> bool:
+        """Check CO4-F11 applicability for an existing DHW circuit."""
+        if not self.supports_model(model) or firmware is None:
+            return False
+        if model in (ControllerModel.TROVIS_5573, ControllerModel.TROVIS_5573_1):
+            # EB 5573 2.3x p. 125 omits 4.1 and 4.5, 2.4x p. 150 lists them.
+            return self.code in _CIRCULATION_5573 or (
+                self.code in (41, 45) and (firmware < 200 or firmware >= 240)
+            )
+        return self.code not in _CIRCULATION_EXCLUSIONS[model]
 
     def supports_intermediate_heating(
         self,

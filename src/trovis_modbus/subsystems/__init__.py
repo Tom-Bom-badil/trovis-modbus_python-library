@@ -1,7 +1,7 @@
 """Functional TROVIS controller subsystems."""
 
 from .circuit_buffer_tank import BufferTankCircuit
-from .circuit_dhw import DomesticHotWater, DomesticHotWater5573
+from .circuit_dhw import DomesticHotWater, DomesticHotWaterWithCharging
 from .circuit_heating import HeatingCircuit
 from .circuit_solar import SolarCircuit
 from .controller import Controller
@@ -14,7 +14,7 @@ __all__ = [
     "Clock",
     "Controller",
     "DomesticHotWater",
-    "DomesticHotWater5573",
+    "DomesticHotWaterWithCharging",
     "HeatingCircuit",
     "HeatMeter",
     "Sensors",

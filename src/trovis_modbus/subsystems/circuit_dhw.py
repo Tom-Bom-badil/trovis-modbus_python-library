@@ -652,10 +652,8 @@ class DomesticHotWater(TrovisComponent):
         await self.async_write_datapoint("forced_charging", True)
 
 
-class DomesticHotWater5573(DomesticHotWater):
-    """Additional CO4 settings from the 5573 lists for 2.14 and 2.54,
-    also read on 2.33. CL1830 is a setting, not a pump-running indication.
-    """
+class DomesticHotWaterWithCharging(DomesticHotWater):
+    """Shared 557x CO4 settings. CL1830 configures permission for parallel operation."""
 
     parallel_pump_operation_enabled = coil(
         1830,
