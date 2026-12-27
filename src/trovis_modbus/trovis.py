@@ -54,6 +54,7 @@ from .enums import (
     SystemActivity,
     SystemOverallStatus,
 )
+from .exceptions import TrovisWriteAccessError
 from .metadata import NumberMetadata
 from .subsystems import (
     BufferTankCircuit,
@@ -223,6 +224,8 @@ class Trovis557x:
         self.wmz2 = HeatMeter(unit, index=2)
         self.wmz3 = HeatMeter(unit, index=3)
         self._writing_enabled = False
+        self._write_access_generation = 0
+        self._write_reset_pending = False
 
         # Apply instance-local model and firmware field declarations BEFORE
         # calculating readable ranges and caching the pooled plan, even when
@@ -1122,13 +1125,25 @@ class Trovis557x:
         self,
         access_code: int = DEFAULT_WRITE_ACCESS_CODE,
     ) -> None:
-        """Enable TROVIS writing globally."""
+        """Only grant local access for the latest successful request."""
+        if self._write_reset_pending:
+            raise TrovisWriteAccessError("TROVIS write access reset in progress")
+        self._write_access_generation += 1
+        generation = self._write_access_generation
+        self._writing_enabled = False
         await async_enable_writing(self._unit, access_code)
+        if generation != self._write_access_generation:
+            raise TrovisWriteAccessError("TROVIS write access request superseded")
         self._writing_enabled = True
 
     async def async_disable_writing(self) -> None:
-        """Disable TROVIS writing globally."""
+        """Drop local permission before waiting for the controller reset."""
+        if self._write_reset_pending:
+            raise TrovisWriteAccessError("TROVIS write access reset in progress")
+        self._write_access_generation += 1
+        self._writing_enabled = False
+        self._write_reset_pending = True
         try:
             await async_disable_writing(self._unit)
         finally:
-            self._writing_enabled = False
+            self._write_reset_pending = False

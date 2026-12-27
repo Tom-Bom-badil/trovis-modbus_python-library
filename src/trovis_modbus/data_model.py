@@ -816,11 +816,10 @@ async def _async_write_access_state(
 
             last_timeout = None
             _LOGGER.debug(
-                "TROVIS write-access %s readback mismatch on attempt %d/%d: %d",
+                "TROVIS write-access %s readback mismatch on attempt %d/%d",
                 action,
                 attempt + 1,
                 WRITE_RETRIES + 1,
-                readback,
             )
 
     message = (
