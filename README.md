@@ -106,6 +106,7 @@ against. Writing must already be enabled. For example, in a serialized
 write session with an eligible heating circuit:
 
 ```python
+original = await device.async_read_weekly_program("rk1")
 updated = await device.async_write_weekly_program_day(
     "rk1", "monday", ["06:00-22:00"], expected=original, access_code=access_code
 )
@@ -118,10 +119,16 @@ An empty list clears the day's scheduled periods.
 A fresh read rejects a stale snapshot. Unchanged days skip access refresh
 and writing. A change first checks the model, system code and firmware
 against HR40001–40003. Excluding these registers or HR40145 prevents edits.
-The library then refreshes access, sends one six-word FC16 for the day
+The library refreshes access, calls the six-word FC16 writer once for the day
 and verifies the entire week, including after a lost response, pending
-acknowledgement or gateway target timeout. The library
-never resends the day or rolls it back. Use a transport without write retries.
+acknowledgement or gateway target timeout. It never rolls the day back.
+
+The default writer is the unit's `write_registers`. A driver may still
+retry internally, for example on a device-busy response. In that case pass
+`write_once=` with a non-retrying async writer for the same unit, accepting
+a zero-based address and a list of words. A synchronous `check_ready`
+callback may raise to stop the edit before an access refresh or day write.
+It cannot retract a request already handed to the driver.
 After a verification error, read the controller again before editing.
 The operation is not atomic against edits at the controller.
 

@@ -423,3 +423,60 @@ async def test_lock_during_preflight_prevents_further_writes(
             "rk1", "monday", ["06:00-22:00"], expected, 42
         )
     assert not writes
+
+
+async def test_single_attempt_writer_replaces_transport_even_when_busy(
+    editor: Trovis557x, unit: MockModbusUnit
+) -> None:
+    expected = await editor.async_read_weekly_program("rk1")
+    write_once = AsyncMock(side_effect=ModbusExceptionError(6))
+    writes = []
+    unit.on_write(writes.append)
+    with pytest.raises(ModbusExceptionError):
+        await editor.async_write_weekly_program_day(
+            "rk1",
+            "monday",
+            ["00:00-00:15"],
+            expected,
+            42,
+            write_once=write_once,
+        )
+    write_once.assert_awaited_once_with(2999, [1, 0, 0, 0, 0, 0])
+    assert [event.function_code for event in writes] == [6]
+
+
+@pytest.mark.parametrize("stop_at", [0, 144])
+async def test_consumer_unload_during_preflight(
+    editor: Trovis557x,
+    unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+    stop_at: int,
+) -> None:
+    expected = await editor.async_read_weekly_program("rk1")
+    original = unit.read_holding_registers
+    writes = []
+    unit.on_write(writes.append)
+    unloading = False
+
+    async def read(address: int, count: int) -> list[int]:
+        nonlocal unloading
+        values = await original(address, count)
+        unloading |= address == stop_at
+        # The revoked grant must not be re-sent after a negative readback.
+        return [0] if address == 144 and unloading else values
+
+    def check_ready() -> None:
+        if unloading:
+            raise RuntimeError("unloading")
+
+    monkeypatch.setattr(unit, "read_holding_registers", read)
+    with pytest.raises(RuntimeError, match="unloading"):
+        await editor.async_write_weekly_program_day(
+            "rk1",
+            "monday",
+            ["00:00-00:15"],
+            expected,
+            42,
+            check_ready=check_ready,
+        )
+    assert [event.function_code for event in writes] == ([] if stop_at == 0 else [6])
