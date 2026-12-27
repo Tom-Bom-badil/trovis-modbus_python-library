@@ -54,6 +54,7 @@ from .enums import (
     SystemActivity,
     SystemOverallStatus,
 )
+from .exceptions import TrovisWriteAccessError
 from .metadata import NumberMetadata
 from .subsystems import (
     BufferTankCircuit,
@@ -223,6 +224,8 @@ class Trovis557x:
         self.wmz2 = HeatMeter(unit, index=2)
         self.wmz3 = HeatMeter(unit, index=3)
         self._writing_enabled = False
+        self._write_access_generation = 0
+        self._write_reset_pending = False
 
         # Apply instance-local model and firmware field declarations BEFORE
         # calculating readable ranges and caching the pooled plan, even when
@@ -1118,17 +1121,40 @@ class Trovis557x:
         """Read the current write-enabled state directly from the controller."""
         return await async_read_writing_enabled(self._unit)
 
+    def revoke_local_writing(self) -> None:
+        """Invalidate local permission and pending enables without Modbus I/O.
+
+        This leaves the controller untouched. Use async_disable_writing()
+        to ask the controller to revoke write access and verify the result.
+        """
+        self._write_access_generation += 1
+        self._writing_enabled = False
+
     async def async_enable_writing(
         self,
         access_code: int = DEFAULT_WRITE_ACCESS_CODE,
     ) -> None:
-        """Enable TROVIS writing globally."""
-        await async_enable_writing(self._unit, access_code)
+        """Only grant local access for the latest successful request."""
+        if self._write_reset_pending:
+            raise TrovisWriteAccessError("TROVIS write access reset in progress")
+        self.revoke_local_writing()
+        generation = self._write_access_generation
+
+        def check_current() -> None:
+            if generation != self._write_access_generation:
+                raise TrovisWriteAccessError("TROVIS write access request superseded")
+
+        await async_enable_writing(self._unit, access_code, check_current=check_current)
+        check_current()
         self._writing_enabled = True
 
     async def async_disable_writing(self) -> None:
-        """Disable TROVIS writing globally."""
+        """Drop local permission before waiting for the controller reset."""
+        if self._write_reset_pending:
+            raise TrovisWriteAccessError("TROVIS write access reset in progress")
+        self.revoke_local_writing()
+        self._write_reset_pending = True
         try:
             await async_disable_writing(self._unit)
         finally:
-            self._writing_enabled = False
+            self._write_reset_pending = False

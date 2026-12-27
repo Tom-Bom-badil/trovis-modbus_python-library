@@ -750,6 +750,7 @@ async def _async_write_access_state(
     *,
     enabled: bool,
     action: str,
+    check_current: Callable[[], None] | None = None,
 ) -> None:
     """Write HR40145 and verify the resulting access state.
 
@@ -761,6 +762,10 @@ async def _async_write_access_state(
     last_timeout: ModbusTimeoutError | None = None
 
     for attempt in range(WRITE_RETRIES + 1):
+        # A concurrent reset can itself produce the negative readback that
+        # would otherwise make a stale enable write the access code again.
+        if check_current is not None:
+            check_current()
         # Keep only the failure context from the current/final logical attempt.
         # A timeout from an earlier attempt must not mask a later plain mismatch.
         last_timeout = None
@@ -816,11 +821,10 @@ async def _async_write_access_state(
 
             last_timeout = None
             _LOGGER.debug(
-                "TROVIS write-access %s readback mismatch on attempt %d/%d: %d",
+                "TROVIS write-access %s readback mismatch on attempt %d/%d",
                 action,
                 attempt + 1,
                 WRITE_RETRIES + 1,
-                readback,
             )
 
     message = (
@@ -834,6 +838,8 @@ async def _async_write_access_state(
 async def async_enable_writing(
     unit: Any,
     access_code: int = DEFAULT_WRITE_ACCESS_CODE,
+    *,
+    check_current: Callable[[], None] | None = None,
 ) -> None:
     """Enable TROVIS writing globally and verify HR40145."""
     await _async_write_access_state(
@@ -841,6 +847,7 @@ async def async_enable_writing(
         access_code,
         enabled=True,
         action="enable",
+        check_current=check_current,
     )
 
 

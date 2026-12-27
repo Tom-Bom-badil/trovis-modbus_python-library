@@ -1,9 +1,11 @@
 """Verify the HR40145 reset and its retry boundaries."""
 
+import asyncio
+import logging
 from unittest.mock import AsyncMock, call
 
 import pytest
-from modbus_connection import ModbusTimeoutError
+from modbus_connection import ModbusError, ModbusTimeoutError
 from modbus_connection.mock import MockModbusUnit
 
 from trovis_modbus import Trovis557x, TrovisWriteAccessError
@@ -101,3 +103,140 @@ async def test_enable_still_retries_after_readback_timeout(
 
     assert read.await_count == 2
     assert trovis.writing_enabled is True
+
+
+async def test_local_access_revoked_before_reset_io(
+    trovis: Trovis557x, unit: MockModbusUnit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Local permission must not stay on while a controller reset is pending."""
+    await trovis.async_enable_writing()
+    started = asyncio.Event()
+
+    async def stalled_reset(address: int, value: int) -> None:
+        started.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(unit, "write_register", stalled_reset)
+    task = asyncio.create_task(trovis.async_disable_writing())
+    try:
+        await asyncio.wait_for(started.wait(), 1)
+        assert not trovis.writing_enabled
+        # Neither an enable nor a duplicate reset should reach the unit.
+        write = AsyncMock()
+        monkeypatch.setattr(unit, "write_register", write)
+        with pytest.raises(TrovisWriteAccessError, match="reset in progress"):
+            await trovis.async_enable_writing()
+        with pytest.raises(TrovisWriteAccessError, match="reset in progress"):
+            await trovis.async_disable_writing()
+        write.assert_not_awaited()
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert not trovis.writing_enabled
+    await trovis.async_enable_writing()
+    assert trovis.writing_enabled
+
+
+@pytest.mark.parametrize("failure", [TrovisWriteAccessError, asyncio.CancelledError])
+async def test_failed_reenable_drops_previous_permission(
+    trovis: Trovis557x,
+    unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: type[BaseException],
+) -> None:
+    await trovis.async_enable_writing()
+    write = AsyncMock(
+        side_effect=ModbusError if failure is TrovisWriteAccessError else failure
+    )
+    monkeypatch.setattr(unit, "write_register", write)
+    with pytest.raises(failure):
+        await trovis.async_enable_writing()
+    write.assert_awaited_once()
+    assert not trovis.writing_enabled
+
+
+async def test_local_revoke_skips_io_and_preserves_explicit_reset(
+    trovis: Trovis557x, unit: MockModbusUnit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await trovis.async_enable_writing()
+    with monkeypatch.context() as patch:
+        write = AsyncMock()
+        read = AsyncMock()
+        patch.setattr(unit, "write_register", write)
+        patch.setattr(unit, "read_holding_registers", read)
+        trovis.revoke_local_writing()
+        assert not trovis.writing_enabled
+        write.assert_not_called()
+        read.assert_not_called()
+
+    assert await trovis.async_read_writing_enabled()
+    await trovis.async_disable_writing()
+    assert not await trovis.async_read_writing_enabled()
+
+
+@pytest.mark.parametrize("local_only", [False, True])
+async def test_late_enable_cannot_restore_revoked_permission(
+    trovis: Trovis557x,
+    unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+    local_only: bool,
+) -> None:
+    """A delayed positive readback predating OFF cannot reopen the local gate."""
+    original = unit.read_holding_registers
+
+    async def delayed_read(address: int, count: int) -> list[int]:
+        result = await original(address, count)
+        monkeypatch.setattr(unit, "read_holding_registers", original)
+        if local_only:
+            trovis.revoke_local_writing()
+        else:
+            await trovis.async_disable_writing()
+        return result
+
+    monkeypatch.setattr(unit, "read_holding_registers", delayed_read)
+    with pytest.raises(TrovisWriteAccessError):
+        await trovis.async_enable_writing()
+    assert not trovis.writing_enabled
+
+
+async def test_reset_mismatch_does_not_log_access_value(
+    trovis: Trovis557x,
+    unit: MockModbusUnit,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read = AsyncMock(return_value=[54321])
+    monkeypatch.setattr(unit, "read_holding_registers", read)
+    with caplog.at_level(logging.DEBUG, logger="trovis_modbus.data_model"):
+        with pytest.raises(TrovisWriteAccessError):
+            await trovis.async_disable_writing()
+    assert "readback mismatch" in caplog.text
+    assert "54321" not in caplog.text
+
+
+@pytest.mark.parametrize("lost_readback", [False, True])
+async def test_superseded_enable_cannot_reopen_after_verified_reset(
+    trovis: Trovis557x,
+    unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+    lost_readback: bool,
+) -> None:
+    """A late negative read or timeout must never cause a new enable attempt."""
+    original = unit.read_holding_registers
+    writes = AsyncMock(wraps=unit.write_register)
+    monkeypatch.setattr(unit, "write_register", writes)
+
+    async def delayed_read(address: int, count: int) -> list[int]:
+        monkeypatch.setattr(unit, "read_holding_registers", original)
+        await trovis.async_disable_writing()
+        if lost_readback:
+            raise ModbusTimeoutError
+        return await original(address, count)
+
+    monkeypatch.setattr(unit, "read_holding_registers", delayed_read)
+    with pytest.raises(TrovisWriteAccessError, match="superseded"):
+        await trovis.async_enable_writing()
+    assert not trovis.writing_enabled
+    assert not await trovis.async_read_writing_enabled()
+    assert writes.await_count == 2
