@@ -216,7 +216,7 @@ class Trovis557x:
         self.sensors = Sensors(unit)
 
         self.rk1 = (
-            HeatingCircuitRk1(unit, available=self.outdoor_threshold_field_available)
+            HeatingCircuitRk1(unit, device=self)
             if rk1_outdoor_minimum(model, firmware_reference) is not None
             else HeatingCircuit(unit, index=1)
         )

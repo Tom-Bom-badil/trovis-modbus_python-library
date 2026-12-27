@@ -54,32 +54,7 @@ An example script `query.py` in the code of the library shows how to build an ap
 
 <sup>Note: Not all non-SAMSON models have yet been tested. The figures are based on the currently available documentation.</sup>
 
-## 👉 Data provided by the library
-
-Depending on the controller model and its configuration, `trovis-modbus` provides:
-
-* controller identity, firmware, hardware, serial, and system information,
-
-* the current hydronic system,
-
-* measured temperatures and other physical sensor inputs (analog, pulse, etc.),
-
-* controller-wide functions and parameters,
-
-* technical control circuits Rk1 through Rk4 together with their hydronic roles and data
-  (known roles: pre-control, heating, domestic hot water, buffer, solar),
-
-* operating modes, setpoints, pump and valve states, and controller date/time,
-
-* derived operating information, including automatically calculated heating curves for all applicable heating circuits and an overall controller status indicator,
-
-* neutral datapoint metadata such as unit, scale, limits, step, enum options, invalid values, and writable state,
-
-* grouped reads and validated writes, including TROVIS write-access handling and the mechanisms required to write-enable special/protected registers.
-
-The exact datapoints exposed for a controller therefore reflect the capabilities and configuration of the actual installation rather than a static model-wide register list.
-
-## Rk1 outdoor temperature thresholds
+### Rk1 outdoor temperature thresholds
 
 For weather-controlled room heating on Rk1, PA1 provides day and night
 cutoffs (`outdoor_cutoff_day`, HR41036 and `outdoor_cutoff_night`, HR41037).
@@ -109,11 +84,42 @@ and `device.rk1.async_write_datapoint(field, value)` for verified writes.
 Where a wider range is unconfirmed, the lower limit for night cutoff and
 day activation is conservatively set to −20 °C.
 
+Before requesting access and again before each write, the library checks
+the current model, system code, firmware and weather selector. For HR41038
+it also checks CL2128 where applicable. A changed or unreadable selector
+aborts the write. Serialize access because Modbus cannot make these reads
+and the write atomic.
+
 Reads retain tenths of a degree. As a conservative default, the library
 accepts only whole-degree writes for all three thresholds on every supported
 profile. Hardware tests on a 5573 running 2.33 showed that fractional writes
 could be ignored or rounded down. The write resolution of other profiles
 has not been verified on hardware.
+
+## 👉 Data provided by the library
+
+Depending on the controller model and its configuration, `trovis-modbus` provides:
+
+* controller identity, firmware, hardware, serial, and system information,
+
+* the current hydronic system,
+
+* measured temperatures and other physical sensor inputs (analog, pulse, etc.),
+
+* controller-wide functions and parameters,
+
+* technical control circuits Rk1 through Rk4 together with their hydronic roles and data
+  (known roles: pre-control, heating, domestic hot water, buffer, solar),
+
+* operating modes, setpoints, pump and valve states, and controller date/time,
+
+* derived operating information, including automatically calculated heating curves for all applicable heating circuits and an overall controller status indicator,
+
+* neutral datapoint metadata such as unit, scale, limits, step, enum options, invalid values, and writable state,
+
+* grouped reads and validated writes, including TROVIS write-access handling and the mechanisms required to write-enable special/protected registers.
+
+The exact datapoints exposed for a controller therefore reflect the capabilities and configuration of the actual installation rather than a static model-wide register list.
 
 ## Heat meters
 

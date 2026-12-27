@@ -6,7 +6,11 @@ sw_version, hw_version, serial_number) directly on the component.
 
 from __future__ import annotations
 
-from .data_model import TrovisComponent, gauge, integer
+from modbus_connection import ModbusError
+
+from .addresses import register_address
+from .data_model import WRITE_ACCESS_REGISTER, TrovisComponent, gauge, integer
+from .exceptions import TrovisValueValidationError
 
 
 class DeviceInformation(TrovisComponent):
@@ -51,3 +55,35 @@ class DeviceInformation(TrovisComponent):
         """Internal controller ID / serial number."""
         value = self._serial_raw
         return str(value) if value is not None else None
+
+    async def async_verify_parameter_profile(
+        self, excluded_registers: frozenset[int]
+    ) -> None:
+        """Check HR40001..40003 against the last poll without changing its cache."""
+        start = register_address(40001)
+        if (
+            self.model_code is None
+            or self.system_code is None
+            or self._firmware_raw is None
+            or not excluded_registers.isdisjoint(range(start, start + 3))
+            or register_address(WRITE_ACCESS_REGISTER) in excluded_registers
+        ):
+            raise TrovisValueValidationError("TROVIS parameter checks unavailable")
+        expected = (
+            self.model_code,
+            round(self.system_code * 10),
+            round(self._firmware_raw * 100),
+        )
+        try:
+            words = await self._unit.read_holding_registers(start, 3)
+        except (ModbusError, OSError) as err:
+            # A precondition timeout must never trigger payload verification/retry.
+            raise TrovisValueValidationError("Cannot confirm TROVIS profile") from err
+        if (
+            not isinstance(words, (list, tuple))
+            or any(type(word) is not int for word in words)
+            or tuple(words) != expected
+        ):
+            raise TrovisValueValidationError(
+                "TROVIS model, system code or firmware changed or unavailable"
+            )

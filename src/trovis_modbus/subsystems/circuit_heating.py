@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal
+
+from modbus_connection import ModbusError
 
 from ..data_model import (
     DEFAULT_WRITE_ACCESS_CODE,
@@ -25,6 +26,8 @@ from ..heating_curve import HeatingCurveParameters, calculate_heating_curve
 
 if TYPE_CHECKING:
     from modbus_connection import ModbusUnit
+
+    from ..trovis import Trovis557x
 
 
 class HeatingCircuit(TrovisComponent):
@@ -827,6 +830,62 @@ class HeatingCircuit(TrovisComponent):
         """Set the night room setpoint (°C)."""
         await self.async_write_datapoint("room_setpoint_night", celsius)
 
+    outdoor_thresholds = frozenset(
+        {"outdoor_cutoff_day", "outdoor_cutoff_night", "outdoor_activation_day"}
+    )
+    _threshold_device: Trovis557x | None = None
+
+    async def _check_threshold(
+        self, field: str, value: Any, access_code: int = DEFAULT_WRITE_ACCESS_CODE
+    ) -> None:
+        if field not in self.outdoor_thresholds:
+            return
+        if type(access_code) is not int or not 1 <= access_code <= 0xFFFF:
+            raise TrovisValueValidationError("Invalid TROVIS write access code")
+        device = self._threshold_device
+        if device is None or not device.outdoor_threshold_field_available(field):
+            raise TrovisValueValidationError("Rk1 outdoor threshold unavailable")
+        self._validate_write_step(field, value)
+        await device.info.async_verify_parameter_profile(device.excluded_registers)
+
+        # Resolve the firmware-specific AF1 / weather selector from the read plan.
+        weather = device.functions.resolved_fields[
+            "heating_circuit_1_outdoor_sensor_enabled"
+        ]
+        await self._require_selector(weather.address, True)
+        if field == "outdoor_activation_day" and self.is_field_readable(
+            "sliding_night_setback"
+        ):
+            selector = self.resolved_fields["sliding_night_setback"]
+            await self._require_selector(selector.address, False)
+
+    async def _require_selector(self, address: int, expected: bool) -> None:
+        """Check one selector without changing the last full poll."""
+        try:
+            bits = await self._unit.read_coils(address, 1)
+        except (ModbusError, OSError) as err:
+            raise TrovisValueValidationError("Cannot confirm Rk1 selector") from err
+        if (
+            not isinstance(bits, (list, tuple))
+            or len(bits) != 1
+            or bits[0] is not expected
+        ):
+            raise TrovisValueValidationError("Rk1 selector changed or unavailable")
+
+    async def async_write_datapoint(
+        self, field: str, value: Any, *, access_code: int = DEFAULT_WRITE_ACCESS_CODE
+    ) -> bool:
+        """Check thresholds before refreshing write access."""
+        await self._check_threshold(field, value, access_code)
+        return await super().async_write_datapoint(
+            field, value, access_code=access_code
+        )
+
+    async def write(self, field: str, value: Any) -> None:
+        """Recheck the current selector before every write, including retries."""
+        await self._check_threshold(field, value)
+        await super().write(field, value)
+
 
 class HeatingCircuitRk1(HeatingCircuit):
     """Shared PA1 layout for Rk1 only, without an inferred circuit stride."""
@@ -873,31 +932,6 @@ class HeatingCircuitRk1(HeatingCircuit):
         description="AT-Einschaltwert Nennbetrieb Rk1",
     )
 
-    outdoor_thresholds = frozenset(
-        {"outdoor_cutoff_day", "outdoor_cutoff_night", "outdoor_activation_day"}
-    )
-
-    def __init__(self, unit: ModbusUnit, *, available: Callable[[str], bool]) -> None:
+    def __init__(self, unit: ModbusUnit, *, device: Trovis557x) -> None:
         super().__init__(unit, index=1)
-        self._threshold_available = available
-
-    def _check_threshold(self, field: str, value: Any) -> None:
-        if field not in self.outdoor_thresholds:
-            return
-        if not self._threshold_available(field):
-            raise TrovisValueValidationError("Rk1 outdoor threshold unavailable")
-        self._validate_write_step(field, value)
-
-    async def async_write_datapoint(
-        self, field: str, value: Any, *, access_code: int = DEFAULT_WRITE_ACCESS_CODE
-    ) -> bool:
-        """Reject unavailable thresholds before refreshing write access."""
-        self._check_threshold(field, value)
-        return await super().async_write_datapoint(
-            field, value, access_code=access_code
-        )
-
-    async def write(self, field: str, value: Any) -> None:
-        """Recheck the latest weather-control state before each register write."""
-        self._check_threshold(field, value)
-        await super().write(field, value)
+        self._threshold_device = device
