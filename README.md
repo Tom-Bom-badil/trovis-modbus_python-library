@@ -107,7 +107,9 @@ After `await device.async_update()`, check
 `device.rk1.require_metadata_for(field).number` for model-specific limits
 and `device.rk1.async_write_datapoint(field, value)` for verified writes.
 Where a wider range is unconfirmed, the lower limit for night cutoff and
-day activation is conservatively set to −20 °C.
+day activation is conservatively set to −20 °C. The 5573 on firmware 2.33
+requires whole-degree writes for all three thresholds. Reads still retain
+tenths of a degree.
 
 ## Heat meters
 

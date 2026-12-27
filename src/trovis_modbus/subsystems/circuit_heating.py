@@ -879,20 +879,23 @@ class HeatingCircuitRk1(HeatingCircuit):
         super().__init__(unit, index=1)
         self._threshold_available = available
 
-    def _check_threshold(self, field: str) -> None:
-        if field in self.outdoor_thresholds and not self._threshold_available(field):
+    def _check_threshold(self, field: str, value: Any) -> None:
+        if field not in self.outdoor_thresholds:
+            return
+        if not self._threshold_available(field):
             raise TrovisValueValidationError("Rk1 outdoor threshold unavailable")
+        self._validate_write_step(field, value)
 
     async def async_write_datapoint(
         self, field: str, value: Any, *, access_code: int = DEFAULT_WRITE_ACCESS_CODE
     ) -> bool:
         """Reject unavailable thresholds before refreshing write access."""
-        self._check_threshold(field)
+        self._check_threshold(field, value)
         return await super().async_write_datapoint(
             field, value, access_code=access_code
         )
 
     async def write(self, field: str, value: Any) -> None:
         """Recheck the latest weather-control state before each register write."""
-        self._check_threshold(field)
+        self._check_threshold(field, value)
         await super().write(field, value)
