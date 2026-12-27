@@ -683,7 +683,7 @@ class DomesticHotWaterWithCharging(DomesticHotWater):
         max_value=90,
         raw_min=200,
         raw_max=900,
-        step=0.1,
+        step=1,
         digits=1,
         maker_key="GT_Parallel_TW",
         maker_category="SOL-SON",

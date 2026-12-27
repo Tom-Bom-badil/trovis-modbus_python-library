@@ -137,8 +137,11 @@ code, Rk4 role and individual address exclusions. Use
   operation. Read `rk1.pump_running` separately for the reported pump output.
 * `parallel_pump_abort_time` (HR41834, 0 to 10 whole minutes) and
   `parallel_pump_flow_limit` (HR41835, 20 to 90 °C) configure parallel
-  operation. Zero minutes disables the timeout. On 5573 firmware 2.33,
-  the flow limit uses whole-degree write steps. Reads retain 0.1 °C precision.
+  operation. Zero minutes disables the timeout. The library conservatively
+  requires whole-degree flow limits on all supported profiles and preserves
+  0.1 °C precision on reads. Hardware testing covered only the 5573 with
+  firmware 2.33. It retained 40.0 °C after requests for 40.1 and 40.5 °C
+  and confirmed 41.0 °C.
 * For CO4-F07, use `device.intermediate_heating_field` to select the
   intermediate heating setting. On supported 5573 firmware before 2.50
   it uses CL1831. Other profiles retain CL407, with CL1831 as a fallback

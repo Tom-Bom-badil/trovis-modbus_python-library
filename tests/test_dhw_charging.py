@@ -2,12 +2,34 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 from modbus_connection.mock import MockModbusUnit
 
 from trovis_modbus import PumpControlMode, Trovis557x, TrovisValueValidationError
 
 from .conftest import COILS, HOLDING
+
+CHARGING_PROFILES = (
+    (5573, 180),
+    (5573, 233),
+    (5573, 234),
+    (5573, 251),
+    (55731, 233),
+    (55731, 240),
+    (55731, 306),
+    (5575, 130),
+    (5575, 263),
+    (5576, 130),
+    (5576, 261),
+    (5578, 233),
+    (5578, 262),
+    (55781, 250),
+    (55781, 309),
+    (5579, 130),
+    (5579, 226),
+)
 
 
 def _device(
@@ -129,6 +151,8 @@ async def test_profile_change_blocks_new_fields(
         await device.rk4.async_write_datapoint("circulation_during_charging", True)
     with pytest.raises(TrovisValueValidationError):
         await device.rk4.async_write_datapoint("parallel_pump_operation_enabled", True)
+    with pytest.raises(TrovisValueValidationError):
+        await device.rk4.async_write_datapoint("parallel_pump_flow_limit", 41)
     assert unit.holding == before
     assert unit.coil[1834] is False and unit.coil[1829] is False
 
@@ -201,35 +225,18 @@ async def test_unavailable_parallel_setting_never_requests_write_access(
     assert unit.coil[1829] is False
 
 
-@pytest.mark.parametrize(
-    ("model", "firmware"),
-    [
-        (5573, 180),
-        (5573, 234),
-        (5573, 251),
-        (55731, 240),
-        (55731, 306),
-        (5575, 130),
-        (5575, 263),
-        (5576, 130),
-        (5576, 261),
-        (5578, 262),
-        (55781, 250),
-        (55781, 309),
-        (5579, 130),
-        (5579, 226),
-    ],
-)
+@pytest.mark.parametrize("model, firmware", CHARGING_PROFILES)
 async def test_common_charging_layout(
     unit: MockModbusUnit, model: int, firmware: int
 ) -> None:
     device = _device(unit, firmware, model=model, excluded_coils={406})
+    unit.holding[1834] = 400
     await device.async_update()
     assert device.intermediate_heating_field == "intermediate_heating_operation"
     fields = {
         "parallel_pump_operation_enabled": (unit.coil, 1829, True),
         "parallel_pump_abort_time": (unit.holding, 1833, 8),
-        "parallel_pump_flow_limit": (unit.holding, 1834, 46.5),
+        "parallel_pump_flow_limit": (unit.holding, 1834, 46),
         "intermediate_heating_operation": (unit.coil, 1830, False),
         "circulation_during_charging": (unit.coil, 1834, True),
     }
@@ -304,9 +311,12 @@ async def test_unverified_firmware_retains_previous_f07(
     assert device.intermediate_heating_field == "intermediate_heating_function_enabled"
 
 
-async def test_flow_limit_read_precision_and_write_step(unit: MockModbusUnit) -> None:
-    """5573 2.33 reads tenths and accepts whole-degree writes."""
-    device = _device(unit)
+@pytest.mark.parametrize("model, firmware", CHARGING_PROFILES)
+async def test_flow_limit_read_precision_and_write_step(
+    unit: MockModbusUnit, model: int, firmware: int
+) -> None:
+    """Keep tenths on readback even with a whole-degree write step."""
+    device = _device(unit, firmware, model=model)
     await device.async_update()
     field = "parallel_pump_flow_limit"
     ww = device.rk4
@@ -320,28 +330,34 @@ async def test_flow_limit_read_precision_and_write_step(unit: MockModbusUnit) ->
         assert ww.parallel_pump_flow_limit == target
 
 
-@pytest.mark.parametrize("target", (40.1, 40.5, 39.9, float("nan"), 91))
+@pytest.mark.parametrize("model, firmware", CHARGING_PROFILES)
 async def test_invalid_flow_limit_never_writes_or_requests_access(
-    unit: MockModbusUnit, target: float
-) -> None:
-    device = _device(unit)
-    await device.async_update()
-    field = "parallel_pump_flow_limit"
-    before = dict(unit.holding)
-    for write in (device.rk4.async_write_datapoint, device.rk4.write):
-        with pytest.raises(TrovisValueValidationError):
-            await write(field, target)
-        assert unit.holding == before
-
-
-@pytest.mark.parametrize("model, firmware", [(5573, 234), (55731, 233), (5578, 233)])
-async def test_flow_limit_override_is_profile_specific(
     unit: MockModbusUnit, model: int, firmware: int
 ) -> None:
     device = _device(unit, firmware, model=model)
     await device.async_update()
     field = "parallel_pump_flow_limit"
-    limits = device.rk4.require_metadata_for(field).number
-    assert limits is not None and limits.step == 0.1
-    assert await device.rk4.async_write_datapoint(field, 40.1)
-    assert unit.holding[1834] == 401
+    with (
+        patch.object(unit, "write_register", wraps=unit.write_register) as single,
+        patch.object(unit, "write_registers", wraps=unit.write_registers) as multiple,
+    ):
+        for write in (device.rk4.async_write_datapoint, device.rk4.write):
+            for target in (40.1, 40.5, 39.9, float("nan"), 19, 91):
+                with pytest.raises(TrovisValueValidationError):
+                    await write(field, target)
+        single.assert_not_called()
+        multiple.assert_not_called()
+
+
+@pytest.mark.parametrize("system, excluded", [(20, set()), (21, {1834})])
+async def test_unavailable_flow_limit_rejects_whole_degrees(
+    unit: MockModbusUnit, system: int, excluded: set[int]
+) -> None:
+    device = _device(unit, system=system, excluded_registers=excluded)
+    await device.async_update()
+    field = "parallel_pump_flow_limit"
+    assert not device.dhw_charging_field_available(field)
+    before = dict(unit.holding)
+    with pytest.raises(TrovisValueValidationError):
+        await device.rk4.async_write_datapoint(field, 41)
+    assert unit.holding == before
