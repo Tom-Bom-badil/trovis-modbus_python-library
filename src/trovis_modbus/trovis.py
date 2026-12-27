@@ -66,6 +66,7 @@ from .subsystems import (
     SolarCircuit,
 )
 from .utils import TrovisIdentity, async_read_identity
+from .weekly_programs import WeeklyProgram, async_read_program, weekly_program_addresses
 
 if TYPE_CHECKING:
     from modbus_connection import ModbusUnit
@@ -504,6 +505,18 @@ class Trovis557x:
         if value is None:
             raise ValueError("TROVIS system code HR40002 returned no value")
         return float(value)
+
+    @property
+    def weekly_program_keys(self) -> tuple[str, ...]:
+        """Program keys eligible for explicit reads after topology discovery."""
+        return tuple(weekly_program_addresses(self))
+
+    async def async_read_weekly_program(self, key: str) -> WeeklyProgram:
+        """Read one eligible program on demand, without enabling write access."""
+        addresses = weekly_program_addresses(self)
+        if not isinstance(key, str) or key not in addresses:
+            raise ValueError(f"Unknown or unavailable weekly program: {key!r}")
+        return await async_read_program(self._unit, addresses[key])
 
     @property
     def configuration_definition(self) -> ConfigurationDefinition | None:

@@ -79,6 +79,7 @@ from .utils import (
     TemperatureRange,
     heating_curve,
 )
+from .weekly_programs import WeeklyProgram, supports_weekly_programs
 
 __all__ = [
     "AddressScanResult",
@@ -119,6 +120,8 @@ __all__ = [
     "Trovis557x",
     "VolumeUnit",
     "Weekday",
+    "WeeklyProgram",
+    "supports_weekly_programs",
     "heating_curve",
     "DEFAULT_MODBUS_CONNECT_DELAY",
     "DEFAULT_MODBUS_MESSAGE_SPACING",

@@ -79,6 +79,28 @@ Depending on the controller model and its configuration, `trovis-modbus` provide
 
 The exact datapoints exposed for a controller therefore reflect the capabilities and configuration of the actual installation rather than a static model-wide register list.
 
+## Weekly programs
+
+Read [weekly programs](https://github.com/Tom-Bom-badil/samson_trovis_557x/wiki/Zeitsteuerungsprogramme)
+on demand with firmware newer than 1.85. Regular updates skip these registers.
+
+```python
+device = await Trovis557x.async_create(unit)
+await device.async_read_system_code()
+for key in device.weekly_program_keys:
+    program = await device.async_read_weekly_program(key)
+    print(key, program.hours, program.days["monday"])
+```
+
+Keys follow the heating slots (`rk1`, `rk2`, `rk3`), hot water (`dhw`) and
+circulation (`zp`) in a recognized model and system configuration. Excluding
+one register skips its entire program. Each query uses three FC03 reads of
+14 words. A concurrent edit can change the schedule between reads.
+
+`hours` counts scheduled time over the week. Each day lists local 15-minute
+resolution windows with an exclusive end, such as `06:00-08:15` or
+`22:00-24:00`. Holidays and manual overrides may change actual operation.
+
 ## Heat meters
 
 The read-only `HeatMeter` component covers HR46500 through HR46522 for meter 1.
