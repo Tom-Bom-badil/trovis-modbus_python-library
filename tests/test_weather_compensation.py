@@ -422,6 +422,7 @@ async def test_async_create_uses_identity_firmware(
         (5578, 233, -20),
         (5578, 262, -50),
         (55781, 261, -50),
+        (55781, 309, -50),
         (5579, 251, -20),
     ),
 )
@@ -454,17 +455,16 @@ async def test_rk1_outdoor_thresholds(
         assert metadata.writable
         limits = metadata.number
         assert limits is not None
-        step = 1 if (model, firmware) == (5573, 233) else 0.1
-        assert (limits.min_value, limits.max_value, limits.step) == (lo, hi, step)
+        assert (limits.min_value, limits.max_value, limits.step) == (lo, hi, 1)
         assert limits.digits == 1
         assert (limits.raw_min, limits.raw_max) == (lo * 10, hi * 10)
         assert not device.rk2.is_field_readable(field)
         assert not device.rk3.is_field_readable(field)
-        assert await device.rk1.async_write_datapoint(field, lo + step)
+        assert await device.rk1.async_write_datapoint(field, lo + 1)
         for value in (lo - 0.1, hi + 0.1):
             with pytest.raises(TrovisValueValidationError):
                 await device.rk1.async_write_datapoint(field, value)
-        assert mock_modbus_unit.holding[address] == (lo * 10 + int(step * 10)) & 0xFFFF
+        assert mock_modbus_unit.holding[address] == ((lo + 1) * 10) & 0xFFFF
 
 
 @pytest.mark.parametrize(
@@ -599,6 +599,9 @@ async def test_unmapped_sliding_setback_keeps_cutoffs(
     assert device.has_rk1_outdoor_cutoffs
     assert not device.rk1.is_field_readable("outdoor_activation_day")
     assert not device.outdoor_threshold_field_available("outdoor_activation_day")
+    with pytest.raises(TrovisValueValidationError):
+        await device.rk1.async_write_datapoint("outdoor_cutoff_night", -4.5)
+    assert not mock_modbus_unit.holding.get(144)
     assert await device.rk1.async_write_datapoint("outdoor_cutoff_night", -50)
     with pytest.raises(TrovisValueValidationError):
         await device.rk1.async_write_datapoint("outdoor_activation_day", -5)
@@ -637,20 +640,38 @@ async def test_rk1_write_step_before_access(
         assert mock_modbus_unit.holding[address] == raw & 0xFFFF
 
 
-async def test_rk1_activation_step_is_local_to_5573_233(
-    mock_modbus_unit: MockModbusUnit,
+@pytest.mark.parametrize("model", MODELS)
+async def test_rk1_fractional_reads_and_whole_degree_writes(
+    mock_modbus_unit: MockModbusUnit, model: int
 ) -> None:
-    """Changing the 2.33 write step must preserve other profiles' tenths."""
-    for model, firmware, expected in (
-        (5573, 233, -16.0),
-        (5573, 234, -15.1),
-        (55731, 233, -15.5),
+    """Check all three thresholds on a common weather-controlled layout."""
+    _prepare(
+        mock_modbus_unit,
+        model=model,
+        firmware=251,
+        system=21,
+        weather=(True, False, False),
+    )
+    device = Trovis557x(mock_modbus_unit, model=model, firmware_reference=251)
+    mock_modbus_unit.holding.update({1035: 225, 1036: 155, 1037: 65536 - 151})
+    await device.async_update()
+    assert device.rk1.outdoor_cutoff_day == 22.5
+    assert device.rk1.outdoor_cutoff_night == 15.5
+    assert device.rk1.outdoor_activation_day == -15.1
+
+    for field, address, fractions in (
+        ("outdoor_cutoff_day", 1035, (16.1, 16.5)),
+        ("outdoor_cutoff_night", 1036, (6.1, -6.5)),
+        ("outdoor_activation_day", 1037, (-15.5, 0.1)),
     ):
-        _prepare(mock_modbus_unit, model=model, firmware=firmware, system=21)
-        device = Trovis557x(mock_modbus_unit, model=model, firmware_reference=firmware)
-        await device.async_update()
-        assert await device.rk1.async_write_datapoint(
-            "outdoor_activation_day", expected
-        )
-        assert device.rk1.outdoor_activation_day == expected
-        assert mock_modbus_unit.holding[1037] == int(expected * 10) & 0xFFFF
+        before = mock_modbus_unit.holding[address]
+        for write in (device.rk1.async_write_datapoint, device.rk1.write):
+            for value in fractions:
+                with pytest.raises(TrovisValueValidationError):
+                    await write(field, value)
+                assert not mock_modbus_unit.holding.get(144)
+                assert mock_modbus_unit.holding[address] == before
+
+    assert await device.rk1.async_write_datapoint("outdoor_activation_day", -16.0)
+    assert device.rk1.outdoor_activation_day == -16.0
+    assert mock_modbus_unit.holding[1037] == 65536 - 160

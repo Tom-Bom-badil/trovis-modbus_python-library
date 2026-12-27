@@ -831,6 +831,8 @@ class HeatingCircuit(TrovisComponent):
 class HeatingCircuitRk1(HeatingCircuit):
     """Shared PA1 layout for Rk1 only, without an inferred circuit stride."""
 
+    # Keep tenths on read. Restrict writes to whole degrees because a
+    # controller can silently round a fractional threshold (5573 2.33).
     outdoor_cutoff_day = temperature(
         41036,
         writable=True,
@@ -838,7 +840,7 @@ class HeatingCircuitRk1(HeatingCircuit):
         max_value=50,
         raw_min=0,
         raw_max=500,
-        step=0.1,
+        step=1,
         digits=1,
         maker_key="AT_Aus_Nennb_Rk1",
         maker_category="SOL-SON",
@@ -851,7 +853,7 @@ class HeatingCircuitRk1(HeatingCircuit):
         max_value=50,
         raw_min=-200,
         raw_max=500,
-        step=0.1,
+        step=1,
         digits=1,
         maker_key="AT_Aus_Reduz_Rk1",
         maker_category="SOL-SON",
@@ -864,7 +866,7 @@ class HeatingCircuitRk1(HeatingCircuit):
         max_value=5,
         raw_min=-200,
         raw_max=50,
-        step=0.1,
+        step=1,
         digits=1,
         maker_key="AT_Ein_Nennb_Rk1",
         maker_category="SOL-SON",

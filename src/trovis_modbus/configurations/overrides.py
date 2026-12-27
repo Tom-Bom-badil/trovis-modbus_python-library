@@ -85,13 +85,8 @@ def get_overrides(model: int, firmware: int | None) -> Mapping[str, Any]:
 
     minimum = rk1_outdoor_minimum(model, firmware)
     if minimum is not None:
-        # On 5573 2.33 the controller can round negative fractions down
-        # on write. Preserve the signed tenths scale and the read precision.
-        step = {"step": 1} if model == 5573 and firmware == 233 else {}
-        if step:
-            overrides["rk1.outdoor_cutoff_day"] = step
         for field in ("rk1.outdoor_cutoff_night", "rk1.outdoor_activation_day"):
-            overrides[field] = {"min_value": minimum, "raw_min": minimum * 10, **step}
+            overrides[field] = {"min_value": minimum, "raw_min": minimum * 10}
 
         # EB 5578 and 5578-E, section 16.2.4.2. From 2.61, HR41038
         # doubles as the 0 % setback limit. Only these layouts confirm
