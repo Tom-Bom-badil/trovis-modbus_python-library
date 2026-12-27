@@ -44,6 +44,7 @@ from .data_model import (
     apply_overrides,
     async_disable_writing,
     async_enable_writing,
+    async_ensure_writing_enabled,
     async_read_writing_enabled,
 )
 from .device_info import DeviceInformation
@@ -53,6 +54,11 @@ from .enums import (
     RemoteInputRole,
     SystemActivity,
     SystemOverallStatus,
+)
+from .exceptions import (
+    TrovisValueValidationError,
+    TrovisWriteAccessDisabledError,
+    TrovisWriteVerificationError,
 )
 from .metadata import NumberMetadata
 from .subsystems import (
@@ -66,7 +72,12 @@ from .subsystems import (
     SolarCircuit,
 )
 from .utils import TrovisIdentity, async_read_identity
-from .weekly_programs import WeeklyProgram, async_read_program, weekly_program_addresses
+from .weekly_programs import (
+    WeeklyProgram,
+    async_read_program,
+    encode_day,
+    weekly_program_addresses,
+)
 
 if TYPE_CHECKING:
     from modbus_connection import ModbusUnit
@@ -511,12 +522,75 @@ class Trovis557x:
         """Program keys eligible for explicit reads after topology discovery."""
         return tuple(weekly_program_addresses(self))
 
-    async def async_read_weekly_program(self, key: str) -> WeeklyProgram:
-        """Read one eligible program on demand, without enabling write access."""
+    def _weekly_program_address(self, key: str) -> int:
         addresses = weekly_program_addresses(self)
         if not isinstance(key, str) or key not in addresses:
-            raise ValueError(f"Unknown or unavailable weekly program: {key!r}")
-        return await async_read_program(self._unit, addresses[key])
+            raise TrovisValueValidationError(
+                f"Unknown or unavailable weekly program: {key!r}"
+            )
+        return addresses[key]
+
+    async def async_read_weekly_program(self, key: str) -> WeeklyProgram:
+        """Read one eligible program on demand, without enabling write access."""
+        return await async_read_program(self._unit, self._weekly_program_address(key))
+
+    def _require_writing_enabled(self) -> None:
+        if not self.writing_enabled:
+            raise TrovisWriteAccessDisabledError("TROVIS writing is disabled")
+
+    async def async_write_weekly_program_day(
+        self,
+        key: str,
+        day: str,
+        windows: list[str],
+        expected: WeeklyProgram,
+        access_code: int,
+    ) -> WeeklyProgram:
+        """Replace one day if the whole program is unchanged and return readback.
+
+        Serialize this operation with other device access. Modbus cannot make
+        the comparison, write and verification atomic against an external edit.
+        """
+        start = self._weekly_program_address(key)
+        offset, words = encode_day(day, windows)
+        if not isinstance(expected, WeeklyProgram):
+            raise TrovisValueValidationError("Expected a weekly program snapshot")
+        if type(access_code) is not int or not 1 <= access_code <= 0xFFFF:
+            raise TrovisValueValidationError("Invalid TROVIS write access code")
+        self._require_writing_enabled()
+
+        requested = windows.copy()
+        current = await async_read_program(self._unit, start)
+        if current != expected:
+            raise TrovisValueValidationError(
+                "Weekly program changed. Refresh before editing"
+            )
+        if current.days[day] == requested:
+            return current
+
+        self._require_writing_enabled()
+        await async_ensure_writing_enabled(self._unit, access_code)
+        self._require_writing_enabled()
+        write_error = None
+        try:
+            await self._unit.write_registers(start + offset, words)
+        except ModbusExceptionError:
+            raise
+        except (ModbusError, OSError) as err:
+            # The controller may have applied the edit despite a lost response.
+            write_error = err
+
+        try:
+            result = await async_read_program(self._unit, start)
+        except (ModbusError, OSError, ValueError) as err:
+            raise TrovisWriteVerificationError(
+                "Weekly program readback failed. The write outcome is unknown"
+            ) from err
+        if result.days != {**current.days, day: requested}:
+            raise TrovisWriteVerificationError(
+                "Weekly program readback differs from the requested week"
+            ) from write_error
+        return result
 
     @property
     def configuration_definition(self) -> ConfigurationDefinition | None:

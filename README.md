@@ -101,6 +101,27 @@ one register skips its entire program. Each query uses three FC03 reads of
 resolution windows with an exclusive end, such as `06:00-08:15` or
 `22:00-24:00`. Holidays and manual overrides may change actual operation.
 
+To replace one day, pass the **unchanged** snapshot that the user edited
+against. Writing must already be enabled. For example, in a serialized
+write session with an eligible heating circuit:
+
+```python
+updated = await device.async_write_weekly_program_day(
+    "rk1", "monday", ["06:00-22:00"], expected=original, access_code=access_code
+)
+```
+
+Use lowercase English weekday names and up to three ordered windows with
+gaps. Split overnight windows across days. Only an end may be `24:00`.
+An empty list clears the day's scheduled periods.
+
+A fresh read rejects a stale snapshot. Unchanged days skip access refresh
+and writing. A change refreshes access, sends one six-word FC16 for the day
+and verifies the entire week, including after a lost response. The library
+never resends the day or rolls it back. Use a transport without write retries.
+After a verification error, read the controller again before editing.
+The operation is not atomic against edits at the controller.
+
 ## Heat meters
 
 The read-only `HeatMeter` component covers HR46500 through HR46522 for meter 1.

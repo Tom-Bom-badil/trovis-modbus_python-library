@@ -1,4 +1,4 @@
-"""Explicit, read-only TROVIS weekly program queries."""
+"""Explicit TROVIS weekly program queries and verified single-day edits."""
 
 from unittest.mock import AsyncMock
 
@@ -6,7 +6,15 @@ import pytest
 from modbus_connection import ModbusTimeoutError
 from modbus_connection.mock import MockModbusUnit
 
-from trovis_modbus import Trovis557x, WeeklyProgram, supports_weekly_programs
+from trovis_modbus import (
+    Trovis557x,
+    TrovisValueValidationError,
+    TrovisWriteAccessDisabledError,
+    TrovisWriteAccessError,
+    TrovisWriteVerificationError,
+    WeeklyProgram,
+    supports_weekly_programs,
+)
 
 
 @pytest.mark.parametrize(
@@ -118,3 +126,202 @@ async def test_malformed_block_or_timeout_stops_the_read(
     with pytest.raises(ModbusTimeoutError):
         await device.async_read_weekly_program("zp")
     read.assert_awaited_once()
+
+
+@pytest.fixture
+async def editor(unit: MockModbusUnit) -> Trovis557x:
+    device = Trovis557x(unit, model=5573, firmware_reference=233)
+    unit.holding[1] = 21
+    await device.async_read_system_code()
+    await device.async_enable_writing(42)
+    return device
+
+
+@pytest.mark.parametrize(
+    ("key", "start", "day", "offset", "windows", "words"),
+    [
+        ("rk1", 2999, "monday", 0, ["00:00-24:00"], [0xFFFF] * 6),
+        (
+            "dhw",
+            3125,
+            "wednesday",
+            12,
+            ["00:00-00:15", "07:45-08:30", "23:45-24:00"],
+            [1, 0x8000, 3, 0, 0, 0x8000],
+        ),
+        ("zp", 3167, "sunday", 36, [], [0] * 6),
+    ],
+)
+async def test_write_only_one_day_and_verify_week(
+    editor: Trovis557x,
+    unit: MockModbusUnit,
+    key: str,
+    start: int,
+    day: str,
+    offset: int,
+    windows: list[str],
+    words: list[int],
+) -> None:
+    unit.holding[start + offset] = 2
+    unit.holding[start + 6] = 1  # Unrelated Tuesday.
+    expected = await editor.async_read_weekly_program(key)
+    writes = []
+    unit.on_write(writes.append)
+    unit.read_events.clear()
+
+    result = await editor.async_write_weekly_program_day(
+        key, day, windows, expected, 42
+    )
+
+    assert [(e.address, e.values, e.function_code) for e in writes] == [
+        (144, [42], 6),
+        (start + offset, words, 16),
+    ]
+    week = [(start + index, 14) for index in (0, 14, 28)]
+    assert [(e.address, e.count) for e in unit.read_events] == week + [(144, 1)] + week
+    assert expected.days[day] == ["00:15-00:30"]
+    assert result.days == {**expected.days, day: windows}
+    assert result.hours == (1 + sum(word.bit_count() for word in words)) / 4
+
+
+async def test_invalid_edits_never_touch_the_bus(
+    editor: Trovis557x, unit: MockModbusUnit
+) -> None:
+    expected = await editor.async_read_weekly_program("rk1")
+    unit.read_events.clear()
+    writes = []
+    unit.on_write(writes.append)
+    for windows in (
+        None,
+        "06:00-09:00",
+        [None],
+        ["6:00-09:00"],
+        ["06:05-09:00"],
+        ["24:00-24:00"],
+        ["23:45-24:15"],
+        ["22:00-01:00"],
+        ["00:00-00:00"],
+        ["00:00-02:00", "01:45-03:00"],
+        ["00:00-02:00", "02:00-04:00"],
+        ["10:00-11:00", "00:00-01:00"],
+        ["00:00-01:00", "02:00-03:00", "04:00-05:00", "06:00-07:00"],
+    ):
+        with pytest.raises(TrovisValueValidationError):
+            await editor.async_write_weekly_program_day(
+                "rk1", "monday", windows, expected, 42
+            )
+    for args in (
+        ("rk2", "monday", expected, 42),
+        ("rk1", "Monday", expected, 42),
+        ("rk1", "monday", None, 42),
+        ("rk1", "monday", expected, 0),
+    ):
+        key, day, snapshot, code = args
+        with pytest.raises(ValueError):
+            await editor.async_write_weekly_program_day(key, day, [], snapshot, code)
+    assert not unit.read_events
+    assert not writes
+
+
+async def test_no_access_refresh_for_identical_stale_or_locked_edits(
+    editor: Trovis557x,
+    unit: MockModbusUnit,
+) -> None:
+    expected = await editor.async_read_weekly_program("zp")
+    writes = []
+    unit.on_write(writes.append)
+    write = editor.async_write_weekly_program_day
+    assert await write("zp", "monday", [], expected, 42) == expected
+    unit.holding[3167 + 41] = 1
+    with pytest.raises(TrovisValueValidationError, match="changed"):
+        await write("zp", "monday", [], expected, 42)
+    assert not writes
+    await editor.async_disable_writing()
+    writes.clear()
+    unit.read_events.clear()
+    with pytest.raises(TrovisWriteAccessDisabledError):
+        await write("zp", "monday", ["01:00-02:00"], expected, 42)
+    assert not writes
+    assert not unit.read_events
+
+
+async def test_access_denial_prevents_day_write(
+    editor: Trovis557x,
+    unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    expected = await editor.async_read_weekly_program("dhw")
+    unit.holding[144] = 0
+    monkeypatch.setattr(unit, "write_register", AsyncMock())
+    write = AsyncMock()
+    monkeypatch.setattr(unit, "write_registers", write)
+    with pytest.raises(TrovisWriteAccessError):
+        await editor.async_write_weekly_program_day(
+            "dhw", "friday", ["06:00-22:00"], expected, 42
+        )
+    write.assert_not_awaited()
+
+
+@pytest.mark.parametrize("outcome", ["lost_ack", "ignored", "other_day", "unreadable"])
+async def test_uncertain_edits_never_retry(
+    editor: Trovis557x,
+    unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+) -> None:
+    expected = await editor.async_read_weekly_program("rk1")
+    original = unit.write_registers
+
+    async def simulate(address: int, words: list[int]) -> None:
+        if outcome != "ignored":
+            await original(address, words)
+        if outcome == "other_day":
+            unit.holding[2999 + 41] = 1
+            return
+        if outcome == "unreadable":
+            monkeypatch.setattr(
+                unit,
+                "read_holding_registers",
+                AsyncMock(side_effect=ModbusTimeoutError()),
+            )
+        raise ModbusTimeoutError()
+
+    write = AsyncMock(side_effect=simulate)
+    monkeypatch.setattr(unit, "write_registers", write)
+    edit = editor.async_write_weekly_program_day(
+        "rk1", "monday", ["06:00-22:00"], expected, 42
+    )
+    if outcome == "lost_ack":
+        assert (await edit).hours == 16
+    else:
+        with pytest.raises(TrovisWriteVerificationError):
+            await edit
+    write.assert_awaited_once_with(2999, [0, 0xFF00, 0xFFFF, 0xFFFF, 0xFFFF, 0xFF])
+
+
+@pytest.mark.parametrize("lock_at", [2999 + 28, 144])
+async def test_lock_during_preflight_prevents_further_writes(
+    editor: Trovis557x,
+    unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+    lock_at: int,
+) -> None:
+    expected = await editor.async_read_weekly_program("rk1")
+    original = unit.read_holding_registers
+    writes = []
+    unit.on_write(writes.append)
+
+    async def disable_after_read(address: int, count: int) -> list[int]:
+        block = await original(address, count)
+        if address == lock_at:
+            monkeypatch.setattr(unit, "read_holding_registers", original)
+            await editor.async_disable_writing()
+            writes.clear()
+        return block
+
+    monkeypatch.setattr(unit, "read_holding_registers", disable_after_read)
+    with pytest.raises(TrovisWriteAccessDisabledError):
+        await editor.async_write_weekly_program_day(
+            "rk1", "monday", ["06:00-22:00"], expected, 42
+        )
+    assert not writes

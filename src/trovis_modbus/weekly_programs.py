@@ -1,4 +1,4 @@
-"""Read the controller's local weekly time programs outside the polling plan."""
+"""Controller-local weekly time programs outside the polling plan."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ from itertools import batched
 from typing import TYPE_CHECKING, NamedTuple
 
 from .addresses import register_address
+from .exceptions import TrovisValueValidationError
 
 if TYPE_CHECKING:
     from modbus_connection import ModbusUnit
@@ -13,7 +14,8 @@ if TYPE_CHECKING:
     from .trovis import Trovis557x
 
 _DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
-_WEEK_WORDS = 42
+_DAY_WORDS = 6
+_WEEK_WORDS = len(_DAYS) * _DAY_WORDS
 _BLOCK_WORDS = 14  # Three equal FC03 requests, each under 16 words.
 
 
@@ -57,6 +59,33 @@ def _clock(slot: int) -> str:
     return f"{slot // 4:02}:{slot % 4 * 15:02}"
 
 
+_SLOTS = {_clock(slot): slot for slot in range(97)}
+
+
+def encode_day(day: str, windows: list[str]) -> tuple[int, list[int]]:
+    """Validate a canonical day and return its word offset and six FC16 words."""
+    if not isinstance(day, str) or day not in _DAYS:
+        raise TrovisValueValidationError("Expected a lowercase weekday name")
+    if not isinstance(windows, list) or len(windows) > 3:
+        raise TrovisValueValidationError("Expected a list of up to three windows")
+    bits = 0
+    previous_end = -1
+    for window in windows:
+        if not isinstance(window, str):
+            raise TrovisValueValidationError("Expected HH:MM-HH:MM windows")
+        left, _, right = window.partition("-")
+        start, end = _SLOTS.get(left, -1), _SLOTS.get(right, -1)
+        if not previous_end < start < end:
+            raise TrovisValueValidationError(
+                "Use ordered HH:MM-HH:MM windows on quarter hours with gaps"
+            )
+        bits |= (1 << end) - (1 << start)
+        previous_end = end
+    return _DAYS.index(day) * _DAY_WORDS, [
+        (bits >> (16 * i)) & 0xFFFF for i in range(_DAY_WORDS)
+    ]
+
+
 def _windows(block: tuple[int, ...]) -> list[str]:
     """Decode six words, with the earliest quarter-hour in the least significant bit."""
     bits = sum(word << (16 * i) for i, word in enumerate(block))
@@ -86,6 +115,6 @@ async def async_read_program(unit: ModbusUnit, start: int) -> WeeklyProgram:
         words.extend(block)
     days = {
         day: _windows(group)
-        for day, group in zip(_DAYS, batched(words, 6), strict=True)
+        for day, group in zip(_DAYS, batched(words, _DAY_WORDS), strict=True)
     }
     return WeeklyProgram(sum(word.bit_count() for word in words) / 4, days)
