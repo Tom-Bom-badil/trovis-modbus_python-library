@@ -156,8 +156,31 @@ async def test_failed_reenable_drops_previous_permission(
     assert not trovis.writing_enabled
 
 
-async def test_late_enable_cannot_restore_revoked_permission(
+async def test_local_revoke_skips_io_and_preserves_explicit_reset(
     trovis: Trovis557x, unit: MockModbusUnit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await trovis.async_enable_writing()
+    with monkeypatch.context() as patch:
+        write = AsyncMock()
+        read = AsyncMock()
+        patch.setattr(unit, "write_register", write)
+        patch.setattr(unit, "read_holding_registers", read)
+        trovis.revoke_local_writing()
+        assert not trovis.writing_enabled
+        write.assert_not_called()
+        read.assert_not_called()
+
+    assert await trovis.async_read_writing_enabled()
+    await trovis.async_disable_writing()
+    assert not await trovis.async_read_writing_enabled()
+
+
+@pytest.mark.parametrize("local_only", [False, True])
+async def test_late_enable_cannot_restore_revoked_permission(
+    trovis: Trovis557x,
+    unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+    local_only: bool,
 ) -> None:
     """A delayed positive readback predating OFF cannot reopen the local gate."""
     original = unit.read_holding_registers
@@ -165,7 +188,10 @@ async def test_late_enable_cannot_restore_revoked_permission(
     async def delayed_read(address: int, count: int) -> list[int]:
         result = await original(address, count)
         monkeypatch.setattr(unit, "read_holding_registers", original)
-        await trovis.async_disable_writing()
+        if local_only:
+            trovis.revoke_local_writing()
+        else:
+            await trovis.async_disable_writing()
         return result
 
     monkeypatch.setattr(unit, "read_holding_registers", delayed_read)

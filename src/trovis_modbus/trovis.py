@@ -1121,6 +1121,15 @@ class Trovis557x:
         """Read the current write-enabled state directly from the controller."""
         return await async_read_writing_enabled(self._unit)
 
+    def revoke_local_writing(self) -> None:
+        """Invalidate local permission and pending enables without Modbus I/O.
+
+        This leaves the controller untouched. Use async_disable_writing()
+        to ask the controller to revoke write access and verify the result.
+        """
+        self._write_access_generation += 1
+        self._writing_enabled = False
+
     async def async_enable_writing(
         self,
         access_code: int = DEFAULT_WRITE_ACCESS_CODE,
@@ -1128,9 +1137,8 @@ class Trovis557x:
         """Only grant local access for the latest successful request."""
         if self._write_reset_pending:
             raise TrovisWriteAccessError("TROVIS write access reset in progress")
-        self._write_access_generation += 1
+        self.revoke_local_writing()
         generation = self._write_access_generation
-        self._writing_enabled = False
         await async_enable_writing(self._unit, access_code)
         if generation != self._write_access_generation:
             raise TrovisWriteAccessError("TROVIS write access request superseded")
@@ -1140,8 +1148,7 @@ class Trovis557x:
         """Drop local permission before waiting for the controller reset."""
         if self._write_reset_pending:
             raise TrovisWriteAccessError("TROVIS write access reset in progress")
-        self._write_access_generation += 1
-        self._writing_enabled = False
+        self.revoke_local_writing()
         self._write_reset_pending = True
         try:
             await async_disable_writing(self._unit)
