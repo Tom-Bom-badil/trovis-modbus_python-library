@@ -102,6 +102,11 @@ def get_overrides(model: int, firmware: int | None) -> Mapping[str, Any]:
             "raw_min": 2,
         }
 
+    # 5573 2.33 retained 40.0 after requests for 40.1 and 40.5 but
+    # confirmed 41.0. Preserve the register's tenths for reads.
+    if model == 5573 and firmware == 233:
+        overrides["rk4.parallel_pump_flow_limit"] = {"step": 1}
+
     # === end override definitions =====================================
 
     return overrides

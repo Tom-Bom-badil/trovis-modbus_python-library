@@ -59,11 +59,11 @@ async def test_verified_charging_writes(
     await device.async_update()
     ww = device.rk4
     assert await ww.async_write_datapoint("parallel_pump_abort_time", 0)
-    assert await ww.async_write_datapoint("parallel_pump_flow_limit", 42.5)
+    assert await ww.async_write_datapoint("parallel_pump_flow_limit", 42)
     assert await ww.async_write_datapoint("circulation_during_charging", True)
     assert await ww.async_write_datapoint(device.intermediate_heating_field, False)
     assert unit.holding[1833] == 0
-    assert unit.holding[1834] == 425
+    assert unit.holding[1834] == 420
     assert unit.coil[1834] is True
     assert unit.coil[1830] is False
 
@@ -302,3 +302,46 @@ async def test_unverified_firmware_retains_previous_f07(
     await device.async_update()
     assert not device.dhw_charging_field_available("parallel_pump_operation_enabled")
     assert device.intermediate_heating_field == "intermediate_heating_function_enabled"
+
+
+async def test_flow_limit_read_precision_and_write_step(unit: MockModbusUnit) -> None:
+    """5573 2.33 reads tenths and accepts whole-degree writes."""
+    device = _device(unit)
+    await device.async_update()
+    field = "parallel_pump_flow_limit"
+    ww = device.rk4
+    limits = ww.require_metadata_for(field).number
+    assert limits is not None
+    assert (limits.step, limits.digits) == (1, 1)
+    assert ww.parallel_pump_flow_limit == 40.5
+    for target in (20, 41.0, 90):
+        assert await ww.async_write_datapoint(field, target)
+        assert unit.holding[1834] == 10 * target
+        assert ww.parallel_pump_flow_limit == target
+
+
+@pytest.mark.parametrize("target", (40.1, 40.5, 39.9, float("nan"), 91))
+async def test_invalid_flow_limit_never_writes_or_requests_access(
+    unit: MockModbusUnit, target: float
+) -> None:
+    device = _device(unit)
+    await device.async_update()
+    field = "parallel_pump_flow_limit"
+    before = dict(unit.holding)
+    for write in (device.rk4.async_write_datapoint, device.rk4.write):
+        with pytest.raises(TrovisValueValidationError):
+            await write(field, target)
+        assert unit.holding == before
+
+
+@pytest.mark.parametrize("model, firmware", [(5573, 234), (55731, 233), (5578, 233)])
+async def test_flow_limit_override_is_profile_specific(
+    unit: MockModbusUnit, model: int, firmware: int
+) -> None:
+    device = _device(unit, firmware, model=model)
+    await device.async_update()
+    field = "parallel_pump_flow_limit"
+    limits = device.rk4.require_metadata_for(field).number
+    assert limits is not None and limits.step == 0.1
+    assert await device.rk4.async_write_datapoint(field, 40.1)
+    assert unit.holding[1834] == 401

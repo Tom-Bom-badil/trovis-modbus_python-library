@@ -719,6 +719,8 @@ class DomesticHotWaterWithCharging(DomesticHotWater):
             "intermediate_heating_function_enabled",
         ) and not self._charging_available(field):
             raise TrovisValueValidationError(f"TROVIS field {field!r} is not available")
+        if field == "parallel_pump_flow_limit":
+            self._validate_write_step(field, value)
 
     async def write(self, field: str, value: Any) -> None:
         self._check_charging_field(field, value)
