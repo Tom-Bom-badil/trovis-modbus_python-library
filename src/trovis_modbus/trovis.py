@@ -221,12 +221,11 @@ class Trovis557x:
         self.rk2 = HeatingCircuit(unit, index=2)
         self.rk3 = HeatingCircuit(unit, index=3)
         self.rk4 = (
-            DomesticHotWaterWithCharging(
-                unit, available=self.dhw_charging_field_available
-            )
+            DomesticHotWaterWithCharging(unit)
             if supports_parameter_profile(model, firmware_reference)
             else DomesticHotWater(unit)
         )
+        self.rk4._charging_device = self
         self.buffer_tank = BufferTankCircuit(unit)
         self.solar = SolarCircuit(unit)
         self.wmz1 = HeatMeter(unit, index=1)
@@ -874,20 +873,18 @@ class Trovis557x:
         )
 
     @property
-    def _has_dhw_charging_profile(self) -> bool:
-        """Require the current identification to match the selected CO4 layout."""
-        return (
-            isinstance(self.rk4, DomesticHotWaterWithCharging)
-            and self.info.model_code == self.model
-            and self.firmware_reference is not None
-            and self.info.firmware_version == f"{self.firmware_reference / 100:.2f}"
+    def _charging_identity_matches(self) -> bool:
+        """Check the selected controller identity against the last poll."""
+        return self.info.model_code == self.model and (
+            self.firmware_reference is None
+            or self.info.firmware_version == f"{self.firmware_reference / 100:.2f}"
         )
 
     def dhw_charging_field_available(self, field: str) -> bool:
         """Check charging settings independently of current pump states."""
         definition = self.configuration_definition
         if (
-            not self._has_dhw_charging_profile
+            not self._charging_identity_matches
             or definition is None
             or not definition.supports_model(self.model_definition.model)
             or not self.has_rk4
@@ -926,7 +923,7 @@ class Trovis557x:
         # The 5573 2.14 list has only CL1831, also verified on 2.33.
         # Keep the existing CL407 path on other layouts when readable.
         extended = isinstance(self.rk4, DomesticHotWaterWithCharging)
-        if extended and not self._has_dhw_charging_profile:
+        if self.firmware_reference is not None and not self._charging_identity_matches:
             return None
         legacy_5573 = (
             extended
@@ -944,8 +941,10 @@ class Trovis557x:
 
     @property
     def intermediate_heating_available(self) -> bool:
-        """Return whether CO4-F07 is available for this model/system pair."""
-        return self.intermediate_heating_field is not None
+        """Only advertise CL407 to clients that predate field selection."""
+        return (
+            self.intermediate_heating_field == "intermediate_heating_function_enabled"
+        )
 
     @property
     def has_buffer_tank_circuit(self) -> bool:

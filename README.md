@@ -132,6 +132,10 @@ After a successful update, use `device.dhw_charging_field_available(field)`
 for each setting. The check accounts for the live controller identity, system
 code, Rk4 role and individual address exclusions. Use
 `rk4.async_write_datapoint(field, value)` for verified changes.
+The library checks the model, system code and firmware against a fresh
+read before requesting write access and before each parameter write.
+Use booleans or integers 0 and 1 for the switches. Strings such as
+`"off"` are rejected before requesting access.
 
 * CO4-F06 (`parallel_pump_operation_enabled`, CL1830) permits parallel
   operation. Read `rk1.pump_running` separately for the reported pump output.
@@ -146,6 +150,10 @@ code, Rk4 role and individual address exclusions. Use
   intermediate heating setting. On supported 5573 firmware before 2.50
   it uses CL1831. Other profiles retain CL407, with CL1831 as a fallback
   on the families below. If unavailable, the property returns `None`.
+  The legacy flag `device.intermediate_heating_available` is true only
+  when the selected field is `intermediate_heating_function_enabled`
+  (CL407). Clients supporting both addresses should use the selected
+  field directly.
 * CO4-F11 (`circulation_during_charging`, CL1835) governs the controller's
   circulation output during storage charging.
 

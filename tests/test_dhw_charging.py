@@ -5,9 +5,11 @@ from __future__ import annotations
 from unittest.mock import patch
 
 import pytest
+from modbus_connection import ModbusTimeoutError
 from modbus_connection.mock import MockModbusUnit
 
 from trovis_modbus import PumpControlMode, Trovis557x, TrovisValueValidationError
+from trovis_modbus.subsystems import DomesticHotWaterWithCharging
 
 from .conftest import COILS, HOLDING
 
@@ -63,7 +65,8 @@ async def test_settings_are_not_pump_states(
     assert device.rk4.parallel_pump_flow_limit == 40.5
     assert device.rk4.circulation_during_charging is False
     assert device.intermediate_heating_field == "intermediate_heating_operation"
-    assert device.intermediate_heating_available
+    assert not device.intermediate_heating_available
+    assert device.dhw_charging_field_available("intermediate_heating_operation")
     assert device.rk4.intermediate_heating_operation is True
 
     unit.coil.update({56: False, 59: False, 1829: True, 1830: False, 1834: True})
@@ -117,6 +120,7 @@ async def test_exclusions_and_primary_preference(unit: MockModbusUnit) -> None:
     device = _device(unit, 254, excluded_registers={1833}, excluded_coils={1834})
     await device.async_update()
     assert device.intermediate_heating_field == "intermediate_heating_function_enabled"
+    assert device.intermediate_heating_available
     assert not device.dhw_charging_field_available("parallel_pump_abort_time")
     assert device.dhw_charging_field_available("parallel_pump_flow_limit")
     assert not device.dhw_charging_field_available("circulation_during_charging")
@@ -162,8 +166,17 @@ async def test_legacy_f07_does_not_assume_cl407_is_valid(
     unit: MockModbusUnit, firmware: int
 ) -> None:
     device = _device(unit, firmware)
+    unit.coil[406] = False
     await device.async_update()
     assert device.intermediate_heating_field == "intermediate_heating_operation"
+    # Older clients pair the legacy flag with CL407 exclusively.
+    assert device.rk4.intermediate_heating_function_enabled is False
+    assert device.rk4.intermediate_heating_operation is True
+    assert not device.intermediate_heating_available
+    assert device.dhw_charging_field_available("intermediate_heating_operation")
+    assert not device.dhw_charging_field_available(
+        "intermediate_heating_function_enabled"
+    )
     device = _device(unit, firmware, excluded_coils={1830})
     await device.async_update()
     assert device.intermediate_heating_field is None
@@ -309,6 +322,7 @@ async def test_unverified_firmware_retains_previous_f07(
     await device.async_update()
     assert not device.dhw_charging_field_available("parallel_pump_operation_enabled")
     assert device.intermediate_heating_field == "intermediate_heating_function_enabled"
+    assert device.intermediate_heating_available
 
 
 @pytest.mark.parametrize("model, firmware", CHARGING_PROFILES)
@@ -361,3 +375,162 @@ async def test_unavailable_flow_limit_rejects_whole_degrees(
     with pytest.raises(TrovisValueValidationError):
         await device.rk4.async_write_datapoint(field, 41)
     assert unit.holding == before
+
+
+@pytest.mark.parametrize(
+    "firmware, field, address",
+    [
+        (233, "parallel_pump_operation_enabled", 1829),
+        (233, "circulation_during_charging", 1834),
+        (233, "intermediate_heating_operation", 1830),
+        (254, "intermediate_heating_function_enabled", 406),
+        (300, "intermediate_heating_function_enabled", 406),
+    ],
+)
+async def test_charging_switches_do_not_coerce_truthy_strings(
+    unit: MockModbusUnit, firmware: int, field: str, address: int
+) -> None:
+    device = _device(unit, firmware)
+    await device.async_update()
+    with (
+        patch.object(unit, "write_register", wraps=unit.write_register) as access,
+        patch.object(unit, "write_coil", wraps=unit.write_coil) as coil,
+    ):
+        for write in (device.rk4.async_write_datapoint, device.rk4.write):
+            for value in ("off", "0", "false", None, 2, -1, 0.1, [], 1.0):
+                with pytest.raises(TrovisValueValidationError):
+                    await write(field, value)
+        access.assert_not_called()
+        coil.assert_not_called()
+    for value in (True, False, 1, 0):
+        assert await device.rk4.async_write_datapoint(field, value)
+        assert unit.coil[address] is bool(value)
+
+
+async def test_unknown_profile_rejects_new_charging_fields_before_access(
+    unit: MockModbusUnit,
+) -> None:
+    device = _device(unit, 300)
+    await device.async_update()
+    with pytest.raises(TrovisValueValidationError):
+        await device.rk4.async_write_datapoint("circulation_during_charging", True)
+    assert not unit.holding.get(144)
+
+
+async def test_legacy_f07_fallback_only_writes_verified_primary(
+    unit: MockModbusUnit,
+) -> None:
+    device = _device(unit, 300)
+    await device.async_update()
+    field = "intermediate_heating_function_enabled"
+    assert device.intermediate_heating_field == field
+    with pytest.raises(TrovisValueValidationError):
+        await device.rk4.async_write_datapoint("intermediate_heating_operation", False)
+    assert not unit.holding.get(144)
+    unit.holding[2] = 233
+    with pytest.raises(TrovisValueValidationError):
+        await device.rk4.async_write_datapoint(field, True)
+    assert not unit.holding.get(144)
+    await device.async_update()
+    assert device.intermediate_heating_field is None
+    assert not device.intermediate_heating_available
+    unit.holding[2] = 300
+    await device.async_update()
+    assert await device.rk4.async_write_datapoint(field, True)
+    assert unit.coil[406] is True
+
+
+@pytest.mark.parametrize("address, changed", [(0, 5578), (1, 23), (2, 234)])
+async def test_charging_detects_profile_change_between_polls(
+    unit: MockModbusUnit, address: int, changed: int
+) -> None:
+    device = _device(unit)
+    await device.async_update()
+    unit.holding[address] = changed
+    before = dict(unit.holding), dict(unit.coil)
+    for field, value in (
+        ("parallel_pump_operation_enabled", True),
+        ("parallel_pump_abort_time", 9),
+        ("parallel_pump_flow_limit", 41),
+        ("intermediate_heating_operation", False),
+        ("circulation_during_charging", True),
+    ):
+        for write in (device.rk4.async_write_datapoint, device.rk4.write):
+            with pytest.raises(TrovisValueValidationError):
+                await write(field, value)
+    assert (unit.holding, unit.coil) == before
+
+
+@pytest.mark.parametrize("excluded", [0, 1, 2, 144])
+async def test_charging_excluded_profile_or_access_register(
+    unit: MockModbusUnit, excluded: int
+) -> None:
+    device = _device(unit, excluded_registers={excluded})
+    await device.async_update()
+    with patch.object(unit, "write_register", wraps=unit.write_register) as write:
+        with pytest.raises(TrovisValueValidationError):
+            await device.rk4.async_write_datapoint("parallel_pump_flow_limit", 41)
+        write.assert_not_called()
+
+
+@pytest.mark.parametrize("reply", [[], [5573, 21], [5573, 21, 233.0], None])
+async def test_charging_rejects_incomplete_identity(
+    unit: MockModbusUnit, reply: list[int] | None
+) -> None:
+    device = _device(unit)
+    await device.async_update()
+    with (
+        patch.object(unit, "read_holding_registers", return_value=reply),
+        patch.object(unit, "write_register", wraps=unit.write_register) as write,
+    ):
+        with pytest.raises(TrovisValueValidationError):
+            await device.rk4.async_write_datapoint("parallel_pump_flow_limit", 41)
+        write.assert_not_called()
+
+
+async def test_charging_preflight_timeout_is_not_a_payload_timeout(
+    unit: MockModbusUnit,
+) -> None:
+    device = _device(unit)
+    await device.async_update()
+    read = unit.read_holding_registers
+
+    async def timeout_after_access(address: int, count: int):
+        if address == 0 and unit.holding.get(144):
+            raise ModbusTimeoutError("profile unavailable")
+        return await read(address, count)
+
+    with (
+        patch.object(unit, "read_holding_registers", side_effect=timeout_after_access),
+        patch.object(unit, "write_coil", wraps=unit.write_coil) as coil,
+    ):
+        # A normal verification read would match this already active setting.
+        with pytest.raises(TrovisValueValidationError):
+            await device.rk4.async_write_datapoint(
+                "intermediate_heating_operation", True
+            )
+        assert unit.holding.get(144)
+        coil.assert_not_called()
+
+
+async def test_invalid_co4_access_code_never_requests_a_reset(
+    unit: MockModbusUnit,
+) -> None:
+    device = _device(unit)
+    await device.async_update()
+    with patch.object(unit, "write_register", wraps=unit.write_register) as write:
+        for code in (0, -1, 65536, True, None):
+            with pytest.raises(TrovisValueValidationError):
+                await device.rk4.async_write_datapoint(
+                    "parallel_pump_flow_limit", 42, access_code=code
+                )
+        write.assert_not_called()
+
+
+async def test_extended_charging_component_needs_a_device_profile(
+    unit: MockModbusUnit,
+) -> None:
+    standalone = DomesticHotWaterWithCharging(unit)
+    with pytest.raises(TrovisValueValidationError):
+        await standalone.async_write_datapoint("parallel_pump_operation_enabled", True)
+    assert not unit.holding.get(144) and not unit.coil.get(1829)
