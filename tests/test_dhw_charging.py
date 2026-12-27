@@ -47,15 +47,12 @@ async def test_settings_are_not_pump_states(
     assert device.rk4.circulation_during_charging is True
 
 
-async def test_verified_writes_and_read_only_parallel_flag(
+async def test_verified_charging_writes(
     unit: MockModbusUnit,
 ) -> None:
     device = _device(unit, excluded_coils={406})
     await device.async_update()
     ww = device.rk4
-    with pytest.raises(AttributeError, match="read-only"):
-        await ww.write("parallel_pump_operation_enabled", True)
-    assert unit.coil[1829] is False
     assert await ww.async_write_datapoint("parallel_pump_abort_time", 0)
     assert await ww.async_write_datapoint("parallel_pump_flow_limit", 42.5)
     assert await ww.async_write_datapoint("circulation_during_charging", True)
@@ -125,7 +122,7 @@ async def test_profile_change_blocks_new_fields(
     before = dict(unit.holding)
     with pytest.raises(TrovisValueValidationError):
         await device.rk4.async_write_datapoint("circulation_during_charging", True)
-    with pytest.raises(AttributeError, match="read-only"):
+    with pytest.raises(TrovisValueValidationError):
         await device.rk4.async_write_datapoint("parallel_pump_operation_enabled", True)
     assert unit.holding == before
     assert unit.coil[1834] is False and unit.coil[1829] is False
@@ -168,3 +165,32 @@ async def test_abort_time_never_rounds_to_disabled_or_accepts_invalid_values(
     with pytest.raises(TrovisValueValidationError):
         await device.rk4.async_write_datapoint("parallel_pump_abort_time", minutes)
     assert unit.holding[1833] == 10
+
+
+@pytest.mark.parametrize("firmware", (214, 233, 254))
+async def test_parallel_setting_writes_only_cl1830(
+    unit: MockModbusUnit, firmware: int
+) -> None:
+    device = _device(unit, firmware)
+    await device.async_update()
+    field = "parallel_pump_operation_enabled"
+    assert device.rk4.require_metadata_for(field).writable
+    before = dict(unit.coil)
+    for enabled in (True, False):
+        assert await device.rk4.async_write_datapoint(field, enabled)
+        assert device.rk4.parallel_pump_operation_enabled is enabled
+        assert unit.coil == {**before, 1829: enabled}
+        assert device.rk1.pump_running is True
+
+
+@pytest.mark.parametrize("system,excluded", [(20, set()), (21, {1829})])
+async def test_unavailable_parallel_setting_never_requests_write_access(
+    unit: MockModbusUnit, system: int, excluded: set[int]
+) -> None:
+    device = _device(unit, system=system, excluded_coils=excluded)
+    await device.async_update()
+    before = dict(unit.holding)
+    with pytest.raises(TrovisValueValidationError):
+        await device.rk4.async_write_datapoint("parallel_pump_operation_enabled", True)
+    assert unit.holding == before
+    assert unit.coil[1829] is False

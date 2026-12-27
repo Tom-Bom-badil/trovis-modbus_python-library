@@ -659,6 +659,7 @@ class DomesticHotWater5573(DomesticHotWater):
 
     parallel_pump_operation_enabled = coil(
         1830,
+        writable=True,
         maker_key="FB06_Parallel_TW",
         maker_category="CON-WW",
         description="FB06: Pumpenparallellauf",
@@ -711,9 +712,8 @@ class DomesticHotWater5573(DomesticHotWater):
             or int(value) != value
         ):
             raise TrovisValueValidationError("Expected 0 to 10 whole minutes")
-        if field == "parallel_pump_operation_enabled":
-            raise AttributeError(f"TROVIS field {field!r} is read-only")
         if field in (
+            "parallel_pump_operation_enabled",
             "parallel_pump_abort_time",
             "parallel_pump_flow_limit",
             "circulation_during_charging",

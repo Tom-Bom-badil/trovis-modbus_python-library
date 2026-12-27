@@ -131,8 +131,10 @@ M-Bus configuration, read triggers and registers after HR46522 are not yet model
 For TROVIS 5573 firmware 2.14, 2.33 and 2.54, check
 `device.dhw_charging_field_available(field)` after a successful update.
 It accounts for the system code and address exclusions. CO4-F06
-(`rk4.parallel_pump_operation_enabled`, CL1830) is a read-only setting.
-Read `rk1.pump_running` separately for the reported pump output.
+(`rk4.parallel_pump_operation_enabled`, CL1830) controls whether the
+controller may run the pumps in parallel. Read `rk1.pump_running` separately
+for the reported pump output. Use `rk4.async_write_datapoint(field, value)`
+for verified setting changes.
 
 * `rk4.parallel_pump_abort_time` (HR41834) and
   `rk4.parallel_pump_flow_limit` (HR41835) configure parallel operation.
