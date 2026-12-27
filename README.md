@@ -54,6 +54,48 @@ An example script `query.py` in the code of the library shows how to build an ap
 
 <sup>Note: Not all non-SAMSON models have yet been tested. The figures are based on the currently available documentation.</sup>
 
+### Rk1 outdoor temperature thresholds
+
+For weather-controlled room heating on Rk1, PA1 provides day and night
+cutoffs (`outdoor_cutoff_day`, HR41036 and `outdoor_cutoff_night`, HR41037).
+In automatic mode, temperatures below `outdoor_activation_day` (HR41038)
+restore daytime heating during setback. See
+[EB 5573, section 6.4](https://www.samsongroup.com/document/e55730de_2.3x.pdf#page=66).
+
+| Model | Firmware families |
+| --- | --- |
+| 5573 | 1.8x through 2.x |
+| 5573-1 | 2.x and 3.x |
+| 5575, 5576, 5579 | 1.3x through 2.x |
+| 5578 | 2.x |
+| 5578-E | 2.5x through 3.x |
+
+From 2.61 (2.60 on 5573-1), sliding night setback can change the meaning
+of HR41038.
+The day activation control then requires a readable, inactive CO1-F28
+(CL2128 on 5578 and 5578-E). Other layouts retain the two cutoffs until
+their setback selector is mapped. See
+[EB 5578, section 16.2.4](https://www.samsongroup.com/document/e55780de_2.6x.pdf#page=272).
+
+After `await device.async_update()`, check
+`device.outdoor_threshold_field_available(field)` per control. Use
+`device.rk1.require_metadata_for(field).number` for model-specific limits
+and `device.rk1.async_write_datapoint(field, value)` for verified writes.
+Where a wider range is unconfirmed, the lower limit for night cutoff and
+day activation is conservatively set to −20 °C.
+
+Before requesting access and again before each write, the library checks
+the current model, system code, firmware and weather selector. For HR41038
+it also checks CL2128 where applicable. A changed or unreadable selector
+aborts the write. Serialize access because Modbus cannot make these reads
+and the write atomic.
+
+Reads retain tenths of a degree. As a conservative default, the library
+accepts only whole-degree writes for all three thresholds on every supported
+profile. Hardware tests on a 5573 running 2.33 showed that fractional writes
+could be ignored or rounded down. The write resolution of other profiles
+has not been verified on hardware.
+
 ## 👉 Data provided by the library
 
 Depending on the controller model and its configuration, `trovis-modbus` provides:

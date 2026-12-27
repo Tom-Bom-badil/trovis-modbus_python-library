@@ -41,6 +41,24 @@ from typing import Any
 from ..data_model import coil
 from .address_ranges import control_circuit_count
 from .settings import LEGACY_SHARED_AF1_MODELS, WEATHER_COMPENSATION_FIRMWARE
+from .trovis_models import supports_parameter_profile
+
+
+def rk1_outdoor_minimum(model: int, firmware: int | None) -> int | None:
+    """Select PA1 lower limits, or None for unknown controller generations."""
+    if firmware is None or not supports_parameter_profile(model, firmware):
+        return None
+    # EB 5573 (2.3x/2.4x), 5573-1/5578-E (2.5x) and later PA1 lists.
+    if (
+        (model == 5573 and 230 <= firmware < 250)
+        or (model in (55731, 55781) and firmware >= 250)
+        or firmware >= 260
+    ):
+        return -50
+    if model == 5573 and firmware == 254:
+        return -30
+    # Common range of the 5573 2.14, 5576-003 and 5578 2.62 lists.
+    return -20
 
 
 def get_overrides(model: int, firmware: int | None) -> Mapping[str, Any]:
@@ -64,6 +82,26 @@ def get_overrides(model: int, firmware: int | None) -> Mapping[str, Any]:
             maker_category="ALG-BTR",
             description="Status Handbetrieb",
         )
+
+    minimum = rk1_outdoor_minimum(model, firmware)
+    if minimum is not None:
+        for field in ("rk1.outdoor_cutoff_night", "rk1.outdoor_activation_day"):
+            overrides[field] = {"min_value": minimum, "raw_min": minimum * 10}
+
+        # EB 5578 and 5578-E, section 16.2.4.2. From 2.61, HR41038
+        # doubles as the 0 % setback limit. Only these layouts confirm
+        # CO1-F28 at CL2128. Other models may use CO1'-F04 instead.
+        sliding_since = 260 if model == 55731 else 261
+        if firmware is not None and firmware >= sliding_since:
+            if model in (5578, 55781):
+                overrides["rk1.sliding_night_setback"] = coil(
+                    2128,
+                    maker_key="FB28_Gleit_Nacht",
+                    maker_category="CON-BTR",
+                    description="FB28: Gleitende Nachtabsenkung Rk1",
+                )
+            else:
+                overrides["rk1.outdoor_activation_day"] = None
 
     # From the 2.48 -> 2.51 transition, COx-F02 denotes weather
     # compensation, independently of the physical AF1/AF2 selection.
