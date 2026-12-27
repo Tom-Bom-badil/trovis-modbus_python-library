@@ -9,6 +9,7 @@ import logging
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from enum import IntEnum
+from math import isclose
 from time import monotonic
 from typing import Any
 
@@ -993,6 +994,28 @@ class TrovisComponent(Component):
         if metadata is None:
             raise AttributeError(f"unknown or untyped TROVIS field {field!r}")
         return metadata
+
+    def _validate_write_step(self, field: str, value: Any) -> None:
+        """Enforce a controller write step coarser than the register precision."""
+        number = self.require_metadata_for(field).number
+        if number is None or number.step is None:
+            return
+        precision = step_from_digits(number.digits)
+        if precision is None or number.step <= precision:
+            return
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or number.min_value is None
+            or number.max_value is None
+            or not number.min_value <= value <= number.max_value
+        ):
+            raise TrovisValueValidationError(f"Invalid value for {field}")
+        steps = (value - number.min_value) / number.step
+        if not isclose(steps, round(steps), rel_tol=0, abs_tol=1e-9):
+            raise TrovisValueValidationError(
+                f"{field} requires increments of {number.step}"
+            )
 
     async def write(self, field: str, value: Any) -> None:
         """Write a field, applying generic field-specific TROVIS preconditions.

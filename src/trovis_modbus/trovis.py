@@ -38,7 +38,10 @@ from .configurations.settings import (
     Functions,
     Parameters,
 )
-from .configurations.trovis_models import get_model_definition_for_reported_model
+from .configurations.trovis_models import (
+    get_model_definition_for_reported_model,
+    supports_parameter_profile,
+)
 from .data_model import (
     DEFAULT_WRITE_ACCESS_CODE,
     apply_overrides,
@@ -60,6 +63,7 @@ from .subsystems import (
     Clock,
     Controller,
     DomesticHotWater,
+    DomesticHotWaterWithCharging,
     HeatingCircuit,
     HeatMeter,
     Sensors,
@@ -216,7 +220,12 @@ class Trovis557x:
         self.rk1 = HeatingCircuit(unit, index=1)
         self.rk2 = HeatingCircuit(unit, index=2)
         self.rk3 = HeatingCircuit(unit, index=3)
-        self.rk4 = DomesticHotWater(unit)
+        self.rk4 = (
+            DomesticHotWaterWithCharging(unit)
+            if supports_parameter_profile(model, firmware_reference)
+            else DomesticHotWater(unit)
+        )
+        self.rk4._charging_device = self
         self.buffer_tank = BufferTankCircuit(unit)
         self.solar = SolarCircuit(unit)
         self.wmz1 = HeatMeter(unit, index=1)
@@ -864,18 +873,78 @@ class Trovis557x:
         )
 
     @property
-    def intermediate_heating_available(self) -> bool:
-        """Return whether CO4-F07 is available for this model/system pair."""
+    def _charging_identity_matches(self) -> bool:
+        """Check the selected controller identity against the last poll."""
+        return self.info.model_code == self.model and (
+            self.firmware_reference is None
+            or self.info.firmware_version == f"{self.firmware_reference / 100:.2f}"
+        )
+
+    def dhw_charging_field_available(self, field: str) -> bool:
+        """Check charging settings independently of current pump states."""
+        definition = self.configuration_definition
+        if (
+            not self._charging_identity_matches
+            or definition is None
+            or not definition.supports_model(self.model_definition.model)
+            or not self.has_rk4
+            or not self.rk4.is_field_readable(field)
+        ):
+            return False
+        if field in (
+            "intermediate_heating_function_enabled",
+            "intermediate_heating_operation",
+        ):
+            return field == self.intermediate_heating_field
+        # F06 limits remain configurable when parallel operation is off.
+        if field in (
+            "parallel_pump_operation_enabled",
+            "parallel_pump_abort_time",
+            "parallel_pump_flow_limit",
+        ):
+            return definition.supports_parallel_pumps(self.model_definition.model)
+        if field == "circulation_during_charging":
+            return definition.supports_circulation_during_charging(
+                self.model_definition.model, self.firmware_reference
+            )
+        return False
+
+    @property
+    def intermediate_heating_field(self) -> str | None:
+        """Select one CO4-F07 field for the current model, firmware and system."""
         definition = self.configuration_definition
         if (
             definition is None
             or not definition.supports_model(self.model_definition.model)
             or not self.has_rk4
+            or not definition.supports_intermediate_heating(self.model_definition.model)
         ):
-            return False
-        if not definition.supports_intermediate_heating(self.model_definition.model):
-            return False
-        return self.rk4.is_field_readable("intermediate_heating_function_enabled")
+            return None
+        # The 5573 2.14 list has only CL1831, also verified on 2.33.
+        # Keep the existing CL407 path on other layouts when readable.
+        extended = isinstance(self.rk4, DomesticHotWaterWithCharging)
+        if self.firmware_reference is not None and not self._charging_identity_matches:
+            return None
+        legacy_5573 = (
+            extended
+            and self.model == 5573
+            and self.firmware_reference is not None
+            and self.firmware_reference < 250
+        )
+        if not legacy_5573 and self.rk4.is_field_readable(
+            "intermediate_heating_function_enabled"
+        ):
+            return "intermediate_heating_function_enabled"
+        if extended and self.rk4.is_field_readable("intermediate_heating_operation"):
+            return "intermediate_heating_operation"
+        return None
+
+    @property
+    def intermediate_heating_available(self) -> bool:
+        """Only advertise CL407 to clients that predate field selection."""
+        return (
+            self.intermediate_heating_field == "intermediate_heating_function_enabled"
+        )
 
     @property
     def has_buffer_tank_circuit(self) -> bool:

@@ -126,6 +126,44 @@ disables the entire composite field. Enabled slots are polled regardless of
 whether a physical meter is connected; slot readability is not presence detection.
 M-Bus configuration, read triggers and registers after HR46522 are not yet modeled.
 
+## Rk4 storage charging
+
+After a successful update, use `device.dhw_charging_field_available(field)`
+for each setting. The check accounts for the live controller identity, system
+code, Rk4 role and individual address exclusions. Use
+`rk4.async_write_datapoint(field, value)` for verified changes.
+The library checks the model, system code and firmware against a fresh
+read before requesting write access and before each parameter write.
+Use booleans or integers 0 and 1 for the switches. Strings such as
+`"off"` are rejected before requesting access.
+
+* CO4-F06 (`parallel_pump_operation_enabled`, CL1830) permits parallel
+  operation. Read `rk1.pump_running` separately for the reported pump output.
+* `parallel_pump_abort_time` (HR41834, 0 to 10 whole minutes) and
+  `parallel_pump_flow_limit` (HR41835, 20 to 90 °C) configure parallel
+  operation. Zero minutes disables the timeout. The library conservatively
+  requires whole-degree flow limits on all supported profiles and preserves
+  0.1 °C precision on reads. Hardware testing covered only the 5573 with
+  firmware 2.33. It retained 40.0 °C after requests for 40.1 and 40.5 °C
+  and confirmed 41.0 °C.
+* For CO4-F07, use `device.intermediate_heating_field` to select the
+  intermediate heating setting. On supported 5573 firmware before 2.50
+  it uses CL1831. Other profiles retain CL407, with CL1831 as a fallback
+  on the families below. If unavailable, the property returns `None`.
+  The legacy flag `device.intermediate_heating_available` is true only
+  when the selected field is `intermediate_heating_function_enabled`
+  (CL407). Clients supporting both addresses should use the selected
+  field directly.
+* CO4-F11 (`circulation_during_charging`, CL1835) governs the controller's
+  circulation output during storage charging.
+
+The extended layout covers 5573 from 1.80 through 2.x, 5573-1 from 2.x
+through 3.x, 5575/5576/5579 from 1.30 through 2.x, 5578 on 2.x and
+5578-E from 2.50 through 3.x. The applicable systems vary by function.
+See the CO4 tables in [EB 5573](https://www.samsongroup.com/document/e55730de_2.3x.pdf#page=124),
+[EB 5576](https://www.samsongroup.com/document/e55760de_2.6x.pdf#page=220)
+and [EB 5578](https://www.samsongroup.com/document/e55780de_2.6x.pdf#page=334).
+
 ## 👉 Testing and validation
 
 All releases of the library are tested with the following hardware setup:

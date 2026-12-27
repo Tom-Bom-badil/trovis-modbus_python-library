@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import time
+from typing import TYPE_CHECKING, Any
 
 from ..data_model import (
     DEFAULT_WRITE_ACCESS_CODE,
@@ -22,7 +23,11 @@ from ..enums import (
     StorageStatus,
     Weekday,
 )
+from ..exceptions import TrovisValueValidationError
 from ..utils import TemperatureRange
+
+if TYPE_CHECKING:
+    from ..trovis import Trovis557x
 
 
 class DomesticHotWater(TrovisComponent):
@@ -645,3 +650,101 @@ class DomesticHotWater(TrovisComponent):
     async def start_forced_charging(self) -> None:
         """Trigger a one-off storage charge."""
         await self.async_write_datapoint("forced_charging", True)
+
+    _charging_device: Trovis557x | None = None
+
+    async def _check_charging_field(
+        self, field: str, value: Any, access_code: int = DEFAULT_WRITE_ACCESS_CODE
+    ) -> None:
+        """Validate CO4 values, including the original F07 datapoints."""
+        if field in (
+            "parallel_pump_operation_enabled",
+            "circulation_during_charging",
+            "intermediate_heating_operation",
+            "intermediate_heating_function_enabled",
+        ):
+            if type(value) not in (bool, int) or value not in (0, 1):
+                raise TrovisValueValidationError(f"Expected a boolean for {field}")
+        elif field == "parallel_pump_abort_time":
+            # Zero disables the time limit. Never round a partial minute to zero.
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not 0 <= value <= 10
+                or int(value) != value
+            ):
+                raise TrovisValueValidationError("Expected 0 to 10 whole minutes")
+        elif field != "parallel_pump_flow_limit":
+            return
+        if type(access_code) is not int or not 1 <= access_code <= 0xFFFF:
+            raise TrovisValueValidationError("Invalid TROVIS write access code")
+        device = self._charging_device
+        if device is None and isinstance(self, DomesticHotWaterWithCharging):
+            raise TrovisValueValidationError("Missing TROVIS charging profile")
+        if not self.is_field_readable(field) or (
+            device is not None and not device.dhw_charging_field_available(field)
+        ):
+            raise TrovisValueValidationError(f"TROVIS field {field!r} is not available")
+        if field == "parallel_pump_flow_limit":
+            self._validate_write_step(field, value)
+        if device is not None:
+            await device.info.async_verify_parameter_profile(device.excluded_registers)
+
+    async def write(self, field: str, value: Any) -> None:
+        await self._check_charging_field(field, value)
+        await super().write(field, value)
+
+    async def async_write_datapoint(
+        self, field: str, value: Any, *, access_code: int = DEFAULT_WRITE_ACCESS_CODE
+    ) -> bool:
+        """Check topology before requesting write access as well as at write time."""
+        await self._check_charging_field(field, value, access_code)
+        return await super().async_write_datapoint(
+            field, value, access_code=access_code
+        )
+
+
+class DomesticHotWaterWithCharging(DomesticHotWater):
+    """Shared 557x CO4 settings. CL1830 configures permission for parallel operation."""
+
+    parallel_pump_operation_enabled = coil(
+        1830,
+        writable=True,
+        maker_key="FB06_Parallel_TW",
+        maker_category="CON-WW",
+        description="FB06: Pumpenparallellauf",
+    )
+    parallel_pump_abort_time = integer(
+        41834,
+        signed=False,
+        writable=True,
+        min_value=0,
+        max_value=10,
+        raw_min=0,
+        raw_max=10,
+        digits=0,
+        unit="min",
+        maker_key="Zeit_Parallel_TW",
+        maker_category="SOL-SON",
+        description="Zeit bis Abbruch Parallellauf (CO4, FB06)",
+    )
+    parallel_pump_flow_limit = temperature(
+        41835,
+        writable=True,
+        min_value=20,
+        max_value=90,
+        raw_min=200,
+        raw_max=900,
+        step=1,
+        digits=1,
+        maker_key="GT_Parallel_TW",
+        maker_category="SOL-SON",
+        description="VL-Grenztemperatur für Parallellauf (CO4, FB06)",
+    )
+    circulation_during_charging = coil(
+        1835,
+        writable=True,
+        maker_key="FB11_ZPbeimLaden",
+        maker_category="CON-WW",
+        description="FB11: Betrieb der ZP bei Speicherladung",
+    )
