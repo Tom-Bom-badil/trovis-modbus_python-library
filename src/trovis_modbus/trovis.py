@@ -26,7 +26,7 @@ from .configurations.hydronic_systems import (
     ConfigurationTopology,
     get_configuration_definition,
 )
-from .configurations.overrides import RK1_OUTDOOR_MINIMUM_5573
+from .configurations.overrides import rk1_outdoor_minimum
 from .configurations.sensor_variants import (
     SensorVariantResolution,
     SensorVariantStatus,
@@ -66,7 +66,7 @@ from .subsystems import (
     Sensors,
     SolarCircuit,
 )
-from .subsystems.circuit_heating import HeatingCircuit5573Rk1
+from .subsystems.circuit_heating import HeatingCircuitRk1
 from .utils import TrovisIdentity, async_read_identity
 
 if TYPE_CHECKING:
@@ -216,8 +216,8 @@ class Trovis557x:
         self.sensors = Sensors(unit)
 
         self.rk1 = (
-            HeatingCircuit5573Rk1(unit, available=lambda: self.has_rk1_outdoor_cutoffs)
-            if model == 5573 and firmware_reference in RK1_OUTDOOR_MINIMUM_5573
+            HeatingCircuitRk1(unit, available=self.outdoor_threshold_field_available)
+            if rk1_outdoor_minimum(model, firmware_reference) is not None
             else HeatingCircuit(unit, index=1)
         )
         self.rk2 = HeatingCircuit(unit, index=2)
@@ -825,23 +825,32 @@ class Trovis557x:
         """Return the effective weather prerequisite for F07/F08 of this Rk."""
         return self.heating_circuit_uses_outdoor_sensor(index) is True
 
+    def outdoor_threshold_field_available(self, field: str) -> bool:
+        """Check the selected PA1 layout, live circuit role and current meaning."""
+        if (
+            not isinstance(self.rk1, HeatingCircuitRk1)
+            or field not in self.rk1.outdoor_thresholds
+            or not self.rk1.is_field_readable(field)
+            or self.info.model_code != self.model
+            or self.firmware_reference is None
+            or self.info.firmware_version != f"{self.firmware_reference / 100:.2f}"
+            or self.configuration_supported_by_model is not True
+            or self.heating_circuit_uses_outdoor_sensor(1) is not True
+        ):
+            return False
+        if field == "outdoor_activation_day" and self.firmware_reference >= 261:
+            return (
+                self.rk1.is_field_readable("sliding_night_setback")
+                and self.rk1.sliding_night_setback is False
+            )
+        return True
+
     @property
     def has_rk1_outdoor_cutoffs(self) -> bool:
-        """Return whether any PA1 outdoor threshold applies to Rk1.
-
-        Individual fields may be excluded. Check rk1.is_field_readable()
-        before exposing each control.
-        """
-        return (
-            isinstance(self.rk1, HeatingCircuit5573Rk1)
-            and self.info.model_code == self.model
-            and self.firmware_reference is not None
-            and self.info.firmware_version == f"{self.firmware_reference / 100:.2f}"
-            and self.configuration_supported_by_model is True
-            and self.heating_circuit_uses_outdoor_sensor(1) is True
-            and not self.rk1.outdoor_thresholds.isdisjoint(
-                self.rk1.readable_field_names
-            )
+        """Return whether any PA1 outdoor threshold applies to Rk1."""
+        return any(
+            self.outdoor_threshold_field_available(field)
+            for field in HeatingCircuitRk1.outdoor_thresholds
         )
 
     @property

@@ -291,6 +291,27 @@ _REPORTED_MODEL_CANDIDATES = MappingProxyType(
 )
 
 
+# Families covered by the PA1 and CO4 parameter lists. Firmware is
+# reported as integer hundredths. The upper generation bound is exclusive.
+_PARAMETER_FIRMWARE = MappingProxyType(
+    {
+        5573: (180, 300),
+        55731: (200, 400),
+        5575: (130, 300),
+        5576: (130, 300),
+        5578: (200, 300),
+        55781: (250, 400),
+        5579: (130, 300),
+    }
+)
+
+
+def supports_parameter_profile(model: int, firmware: int | None) -> bool:
+    """Check the model family before applying per-field and hydronic rules."""
+    first, stop = _PARAMETER_FIRMWARE.get(model, (0, 0))
+    return firmware is not None and first <= firmware < stop
+
+
 def get_model_definition(model: ControllerModel | str) -> ModelDefinition:
     """Return the exact static definition for a controller model."""
     try:
@@ -347,5 +368,6 @@ __all__ = [
     "get_model_definition",
     "get_model_definition_for_reported_model",
     "model_candidates_for_reported_model",
+    "supports_parameter_profile",
     "sensor_variant",
 ]

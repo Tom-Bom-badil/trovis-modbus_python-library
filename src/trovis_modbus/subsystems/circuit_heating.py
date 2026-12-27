@@ -828,8 +828,8 @@ class HeatingCircuit(TrovisComponent):
         await self.async_write_datapoint("room_setpoint_night", celsius)
 
 
-class HeatingCircuit5573Rk1(HeatingCircuit):
-    """PA1 thresholds on verified 5573 revisions. No inferred circuit stride."""
+class HeatingCircuitRk1(HeatingCircuit):
+    """Shared PA1 layout for Rk1 only, without an inferred circuit stride."""
 
     outdoor_cutoff_day = temperature(
         41036,
@@ -875,14 +875,12 @@ class HeatingCircuit5573Rk1(HeatingCircuit):
         {"outdoor_cutoff_day", "outdoor_cutoff_night", "outdoor_activation_day"}
     )
 
-    def __init__(self, unit: ModbusUnit, *, available: Callable[[], bool]) -> None:
+    def __init__(self, unit: ModbusUnit, *, available: Callable[[str], bool]) -> None:
         super().__init__(unit, index=1)
-        self._thresholds_available = available
+        self._threshold_available = available
 
     def _check_threshold(self, field: str) -> None:
-        if field in self.outdoor_thresholds and (
-            not self.is_field_readable(field) or not self._thresholds_available()
-        ):
+        if field in self.outdoor_thresholds and not self._threshold_available(field):
             raise TrovisValueValidationError("Rk1 outdoor threshold unavailable")
 
     async def async_write_datapoint(

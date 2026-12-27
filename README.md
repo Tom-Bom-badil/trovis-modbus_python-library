@@ -81,18 +81,33 @@ The exact datapoints exposed for a controller therefore reflect the capabilities
 
 ## Rk1 outdoor temperature thresholds
 
-On the TROVIS 5573, PA1 provides separate day and night heating cutoffs
-(`rk1.outdoor_cutoff_day`, HR41036 and `rk1.outdoor_cutoff_night`, HR41037).
-In automatic mode, temperatures below `rk1.outdoor_activation_day` (HR41038)
-restore daytime heating during a scheduled setback. See
+For weather-controlled room heating on Rk1, PA1 provides day and night
+cutoffs (`outdoor_cutoff_day`, HR41036 and `outdoor_cutoff_night`, HR41037).
+In automatic mode, temperatures below `outdoor_activation_day` (HR41038)
+restore daytime heating during setback. See
 [EB 5573, section 6.4](https://www.samsongroup.com/document/e55730de_2.3x.pdf#page=66).
 
-The supported firmware revisions are 2.14, 2.33 and 2.54. The lower limits
-for HR41037 and HR41038 are −20, −50 and −30 °C respectively. After
-`await device.async_update()`, check `device.has_rk1_outdoor_cutoffs` for a
-weather-compensated heating circuit and `device.rk1.is_field_readable(field)`
-for each individual field. Use `device.rk1.async_write_datapoint` for
-verified writes in 0.1 °C increments.
+| Model | Firmware families |
+| --- | --- |
+| 5573 | 1.8x through 2.x |
+| 5573-1 | 2.x and 3.x |
+| 5575, 5576, 5579 | 1.3x through 2.x |
+| 5578 | 2.x |
+| 5578-E | 2.5x through 3.x |
+
+From 2.61 (2.60 on 5573-1), sliding night setback can change the meaning
+of HR41038.
+The day activation control then requires a readable, inactive CO1-F28
+(CL2128 on 5578 and 5578-E). Other layouts retain the two cutoffs until
+their setback selector is mapped. See
+[EB 5578, section 16.2.4](https://www.samsongroup.com/document/e55780de_2.6x.pdf#page=272).
+
+After `await device.async_update()`, check
+`device.outdoor_threshold_field_available(field)` per control. Use
+`device.rk1.require_metadata_for(field).number` for model-specific limits
+and `device.rk1.async_write_datapoint(field, value)` for verified writes.
+Where a wider range is unconfirmed, the lower limit for night cutoff and
+day activation is conservatively set to −20 °C.
 
 ## Heat meters
 

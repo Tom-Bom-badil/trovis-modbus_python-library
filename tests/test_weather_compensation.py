@@ -401,15 +401,43 @@ async def test_async_create_uses_identity_firmware(
     )
 
 
-@pytest.mark.parametrize(("firmware", "minimum"), ((214, -20), (233, -50), (254, -30)))
+@pytest.mark.parametrize(
+    ("model", "firmware", "minimum"),
+    (
+        (5573, 180, -20),
+        (5575, 130, -20),
+        (5576, 130, -20),
+        (5579, 130, -20),
+        (5573, 214, -20),
+        (5573, 233, -50),
+        (5573, 234, -50),
+        (5573, 248, -50),
+        (5573, 251, -20),
+        (5573, 254, -30),
+        (55731, 233, -20),
+        (55731, 251, -50),
+        (55781, 250, -50),
+        (5575, 251, -20),
+        (5576, 233, -20),
+        (5578, 233, -20),
+        (5578, 262, -50),
+        (55781, 261, -50),
+        (5579, 251, -20),
+    ),
+)
 async def test_rk1_outdoor_thresholds(
-    mock_modbus_unit: MockModbusUnit, firmware: int, minimum: int
+    mock_modbus_unit: MockModbusUnit, model: int, firmware: int, minimum: int
 ) -> None:
     """PA1 thresholds use signed tenths and firmware-specific lower limits."""
     _prepare(
-        mock_modbus_unit, firmware=firmware, system=21, weather=(True, False, False)
+        mock_modbus_unit,
+        model=model,
+        firmware=firmware,
+        system=21,
+        weather=(True, False, False),
     )
-    device = Trovis557x(mock_modbus_unit, model=5573, firmware_reference=firmware)
+    device = Trovis557x(mock_modbus_unit, model=model, firmware_reference=firmware)
+    mock_modbus_unit.coil[2127] = False
     mock_modbus_unit.holding.update({1035: 225, 1036: 155, 1037: 0x10000 - 150})
     await device.async_update()
     assert device.has_rk1_outdoor_cutoffs
@@ -438,7 +466,16 @@ async def test_rk1_outdoor_thresholds(
 
 
 @pytest.mark.parametrize(
-    ("model", "firmware"), ((5573, None), (5573, 234), (55731, 233), (5578, 233))
+    ("model", "firmware"),
+    (
+        (5573, None),
+        (5573, 179),
+        (5573, 300),
+        (55731, 400),
+        (5575, 129),
+        (5578, 199),
+        (55781, 249),
+    ),
 )
 def test_rk1_outdoor_thresholds_require_verified_profile(
     mock_modbus_unit: MockModbusUnit, model: int, firmware: int | None
@@ -493,3 +530,73 @@ async def test_rk1_outdoor_thresholds_follow_weather_and_topology(
     with pytest.raises(TrovisValueValidationError):
         await device.rk1.async_write_datapoint("outdoor_cutoff_day", 20)
     assert not mock_modbus_unit.holding.get(144)  # no access refresh
+
+
+@pytest.mark.parametrize(
+    ("model", "firmware"), ((5578, 262), (55781, 261), (55781, 309))
+)
+@pytest.mark.parametrize("excluded", (True, False))
+async def test_sliding_setback_guards_only_hr41038(
+    mock_modbus_unit: MockModbusUnit, model: int, firmware: int, excluded: bool
+) -> None:
+    """CO1-F28 must be readable and off to offer HR41038 as day activation."""
+    _prepare(
+        mock_modbus_unit,
+        model=model,
+        firmware=firmware,
+        system=21,
+        weather=(True, False, False),
+        four_point=(False, False, False),
+    )
+    device = Trovis557x(
+        mock_modbus_unit,
+        model=model,
+        firmware_reference=firmware,
+        excluded_coils=(2127,) if excluded else (),
+    )
+    field = "outdoor_activation_day"
+    mock_modbus_unit.coil[2127] = True
+    mock_modbus_unit.holding[1037] = 65536 - 150
+    await device.async_update()
+    assert device.has_rk1_outdoor_cutoffs
+    assert device.outdoor_threshold_field_available("outdoor_cutoff_day")
+    assert device.outdoor_threshold_field_available("outdoor_cutoff_night")
+    assert not device.outdoor_threshold_field_available("flow_setpoint")
+    assert not device.outdoor_threshold_field_available(field)
+    with pytest.raises(TrovisValueValidationError):
+        await device.rk1.async_write_datapoint(field, -3)
+    assert not mock_modbus_unit.holding.get(144)
+    assert mock_modbus_unit.holding[1037] == 65536 - 150
+
+    mock_modbus_unit.coil[2127] = False
+    await device.async_update()
+    assert device.outdoor_threshold_field_available(field) is not excluded
+    if not excluded:
+        assert await device.rk1.async_write_datapoint(field, -3)
+        assert mock_modbus_unit.holding[1037] == 65536 - 30
+
+
+@pytest.mark.parametrize(
+    ("model", "firmware"),
+    ((5573, 261), (55731, 306), (55731, 260), (5575, 261), (5576, 262), (5579, 263)),
+)
+async def test_unmapped_sliding_setback_keeps_cutoffs(
+    mock_modbus_unit: MockModbusUnit, model: int, firmware: int
+) -> None:
+    """Never infer CL2128 on devices without the corresponding mode mapping."""
+    _prepare(
+        mock_modbus_unit,
+        model=model,
+        firmware=firmware,
+        system=21,
+        weather=(True, False, False),
+    )
+    mock_modbus_unit.coil[2127] = False
+    device = Trovis557x(mock_modbus_unit, model=model, firmware_reference=firmware)
+    await device.async_update()
+    assert device.has_rk1_outdoor_cutoffs
+    assert not device.rk1.is_field_readable("outdoor_activation_day")
+    assert not device.outdoor_threshold_field_available("outdoor_activation_day")
+    assert await device.rk1.async_write_datapoint("outdoor_cutoff_night", -50)
+    with pytest.raises(TrovisValueValidationError):
+        await device.rk1.async_write_datapoint("outdoor_activation_day", -5)
