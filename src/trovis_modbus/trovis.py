@@ -1139,9 +1139,13 @@ class Trovis557x:
             raise TrovisWriteAccessError("TROVIS write access reset in progress")
         self.revoke_local_writing()
         generation = self._write_access_generation
-        await async_enable_writing(self._unit, access_code)
-        if generation != self._write_access_generation:
-            raise TrovisWriteAccessError("TROVIS write access request superseded")
+
+        def check_current() -> None:
+            if generation != self._write_access_generation:
+                raise TrovisWriteAccessError("TROVIS write access request superseded")
+
+        await async_enable_writing(self._unit, access_code, check_current=check_current)
+        check_current()
         self._writing_enabled = True
 
     async def async_disable_writing(self) -> None:

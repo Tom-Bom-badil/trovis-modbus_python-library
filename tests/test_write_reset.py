@@ -213,3 +213,30 @@ async def test_reset_mismatch_does_not_log_access_value(
             await trovis.async_disable_writing()
     assert "readback mismatch" in caplog.text
     assert "54321" not in caplog.text
+
+
+@pytest.mark.parametrize("lost_readback", [False, True])
+async def test_superseded_enable_cannot_reopen_after_verified_reset(
+    trovis: Trovis557x,
+    unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+    lost_readback: bool,
+) -> None:
+    """A late negative read or timeout must never cause a new enable attempt."""
+    original = unit.read_holding_registers
+    writes = AsyncMock(wraps=unit.write_register)
+    monkeypatch.setattr(unit, "write_register", writes)
+
+    async def delayed_read(address: int, count: int) -> list[int]:
+        monkeypatch.setattr(unit, "read_holding_registers", original)
+        await trovis.async_disable_writing()
+        if lost_readback:
+            raise ModbusTimeoutError
+        return await original(address, count)
+
+    monkeypatch.setattr(unit, "read_holding_registers", delayed_read)
+    with pytest.raises(TrovisWriteAccessError, match="superseded"):
+        await trovis.async_enable_writing()
+    assert not trovis.writing_enabled
+    assert not await trovis.async_read_writing_enabled()
+    assert writes.await_count == 2
