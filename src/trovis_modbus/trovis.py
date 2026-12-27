@@ -11,7 +11,11 @@ from typing import TYPE_CHECKING
 from modbus_connection import ModbusError, ModbusExceptionError
 from modbus_connection.model import Component, ComponentGroup
 
-from .addresses import normalize_excluded_addresses, ranges_excluding_addresses
+from .addresses import (
+    normalize_excluded_addresses,
+    ranges_excluding_addresses,
+    register_address,
+)
 from .configurations.address_ranges import (
     control_circuit_count,
     is_span_readable,
@@ -41,6 +45,7 @@ from .configurations.settings import (
 from .configurations.trovis_models import get_model_definition_for_reported_model
 from .data_model import (
     DEFAULT_WRITE_ACCESS_CODE,
+    WRITE_ACCESS_REGISTER,
     apply_overrides,
     async_disable_writing,
     async_enable_writing,
@@ -538,6 +543,26 @@ class Trovis557x:
         if not self.writing_enabled:
             raise TrovisWriteAccessDisabledError("TROVIS writing is disabled")
 
+    async def _async_verify_program_identity(self) -> None:
+        """Check HR40001..40003 before refreshing access for a changed day."""
+        definition = self.configuration_definition
+        start = register_address(40001)
+        if (
+            definition is None
+            or not self.excluded_registers.isdisjoint(range(start, start + 3))
+            or register_address(WRITE_ACCESS_REGISTER) in self.excluded_registers
+        ):
+            raise TrovisValueValidationError("Weekly program write checks unavailable")
+        identity = await self._unit.read_holding_registers(start, 3)
+        if (
+            not isinstance(identity, (list, tuple))
+            or any(type(word) is not int for word in identity)
+            or tuple(identity) != (self.model, definition.code, self.firmware_reference)
+        ):
+            raise TrovisValueValidationError(
+                "TROVIS model, system code or firmware changed or unavailable"
+            )
+
     async def async_write_weekly_program_day(
         self,
         key: str,
@@ -569,15 +594,21 @@ class Trovis557x:
             return current
 
         self._require_writing_enabled()
+        await self._async_verify_program_identity()
+        self._require_writing_enabled()
         await async_ensure_writing_enabled(self._unit, access_code)
         self._require_writing_enabled()
         write_error = None
         try:
             await self._unit.write_registers(start + offset, words)
-        except ModbusExceptionError:
-            raise
         except (ModbusError, OSError) as err:
-            # The controller may have applied the edit despite a lost response.
+            # Acknowledged but pending (05) and a missing gateway response
+            # (0B) leave the outcome as uncertain as a transport timeout.
+            if isinstance(err, ModbusExceptionError) and err.exception_code not in (
+                5,
+                11,
+            ):
+                raise
             write_error = err
 
         try:

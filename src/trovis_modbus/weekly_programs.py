@@ -33,7 +33,14 @@ def supports_weekly_programs(firmware: object) -> bool:
 
 def weekly_program_addresses(device: Trovis557x) -> dict[str, int]:
     """Resolve complete, non-excluded programs on a known controller topology."""
-    if not supports_weekly_programs(device.firmware_reference):
+    firmware = device.firmware_reference
+    if firmware is None or not supports_weekly_programs(firmware):
+        return {}
+    # A standalone system-code read leaves these fields unset. Once observed,
+    # the reported model and firmware must agree with the startup identity.
+    if device.info.model_code not in (None, device.model) or (
+        device.info.firmware_version not in (None, f"{firmware / 100:.2f}")
+    ):
         return {}
     topology = device.configuration_topology
     if topology is None or device.configuration_supported_by_model is not True:

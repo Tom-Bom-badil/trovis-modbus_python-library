@@ -116,8 +116,11 @@ gaps. Split overnight windows across days. Only an end may be `24:00`.
 An empty list clears the day's scheduled periods.
 
 A fresh read rejects a stale snapshot. Unchanged days skip access refresh
-and writing. A change refreshes access, sends one six-word FC16 for the day
-and verifies the entire week, including after a lost response. The library
+and writing. A change first checks the model, system code and firmware
+against HR40001–40003. Excluding these registers or HR40145 prevents edits.
+The library then refreshes access, sends one six-word FC16 for the day
+and verifies the entire week, including after a lost response, pending
+acknowledgement or gateway target timeout. The library
 never resends the day or rolls it back. Use a transport without write retries.
 After a verification error, read the controller again before editing.
 The operation is not atomic against edits at the controller.
