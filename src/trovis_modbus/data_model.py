@@ -1981,6 +1981,11 @@ class TrovisComponent(Component):
             await self.async_set_operating_mode(value, access_code=access_code)
             return True
 
+        # Do not unlock the physical controller for an unavailable datapoint
+        # (including fields on inactive subsystem placeholders).
+        if not self.is_field_readable(field):
+            raise AttributeError(f"TROVIS field {field!r} is not available")
+
         await async_ensure_writing_enabled(self._unit, access_code)
 
         if field in self.non_retryable_write_fields:

@@ -61,6 +61,9 @@ def test_other_models_keep_circuit_flags(
     for address, component in enumerate(
         (device.rk1, device.rk2, device.rk3, device.rk4), start=4
     ):
+        if component not in device.components:
+            assert not component.is_field_readable("manual_active")
+            continue
         assert component.is_field_readable("manual_active")
         assert component.resolved_fields["manual_active"].address == address
 

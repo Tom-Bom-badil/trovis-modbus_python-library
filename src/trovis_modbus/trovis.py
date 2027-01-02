@@ -296,6 +296,13 @@ class Trovis557x:
             ("wmz2", self.wmz2),
             ("wmz3", self.wmz3),
         ):
+            if name not in active_names:
+                # Keep inactive Rk and WMZ objects as API-compatible placeholders.
+                # A readable model address does not establish that the subsystem
+                # exists. Do not expose any fields or include it in the group.
+                component.configure_readable_ranges((), ())
+                continue
+
             explicit = self.override_address_fields.get(name, frozenset())
             base_fields = {
                 field
@@ -313,11 +320,6 @@ class Trovis557x:
             )
             component.configure_readable_ranges(registers, coils)
             component.configure_readable_fields(base_fields | explicit)
-        # Inactive WMZ objects remain addressable as attributes but have no
-        # readable fields and are not part of ComponentGroup.
-        for meter in (self.wmz1, self.wmz2, self.wmz3):
-            if meter not in self.heat_meters:
-                meter.configure_readable_ranges((), ())
 
         # Ranges describe address availability. ModelDefinition additionally
         # limits logical sensor views that may share one readable register.

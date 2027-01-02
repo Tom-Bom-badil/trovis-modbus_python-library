@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+from modbus_connection.mock import MockModbusUnit
+
+from trovis_modbus import OperatingMode, Trovis557x, TrovisValueValidationError
 from trovis_modbus.addresses import coil_address
 from trovis_modbus.configurations.address_ranges import (
     COIL_RANGES_2_RK,
@@ -13,6 +17,8 @@ from trovis_modbus.configurations.address_ranges import (
     is_span_readable,
     ranges_for_model,
 )
+
+from .conftest import COILS, HOLDING
 
 
 def test_span_must_fit_completely_inside_one_range() -> None:
@@ -61,3 +67,66 @@ def test_ranges_must_be_configured_before_read_layout(
         assert "before the first read layout" in str(err)
     else:
         raise AssertionError("late range configuration must fail")
+
+
+@pytest.mark.parametrize("model", (5573, 55731, 5575, 5576, 5578, 55781, 5579))
+@pytest.mark.parametrize("firmware", (None, 212, 263))
+async def test_rk3_availability_follows_model_capacity(
+    mock_modbus_unit: MockModbusUnit, model: int, firmware: int | None
+) -> None:
+    mock_modbus_unit.holding.update(HOLDING | {0: model, 2: firmware or 263})
+    mock_modbus_unit.coil.update(COILS)
+    device = Trovis557x(mock_modbus_unit, model=model, firmware_reference=firmware)
+    has_rk3 = control_circuit_count(model) == 3
+    assert (device.rk3 in device.control_circuits) == has_rk3
+    assert (device.rk3 in device.components) == has_rk3
+    assert device.rk1.readable_field_names
+    assert device.rk2.readable_field_names
+    assert device.rk4.readable_field_names
+
+    await device.async_update()
+    if has_rk3:
+        assert device.rk3.is_field_readable("manual_active")
+        assert device.rk3.resolved_fields["manual_active"].address == 6
+        assert device.rk3.is_field_readable("flow_setpoint")
+        assert device.rk3.is_field_readable("valve_setpoint")
+        return
+
+    # The attribute remains, but no register/coil can be accessed through it.
+    assert device.rk3.readable_field_names == frozenset()
+    assert device.rk3.resolved_fields == {}
+    assert device.rk3.register_ranges == ()
+    assert device.rk3.coil_ranges == ()
+    assert device.rk3.valve_setpoint is None
+    assert not device.rk3.is_field_readable("mode")
+
+    # The model's existing CL6–8 gap is independent of the placeholder.
+    coil_reads = {
+        (event.address, event.count)
+        for event in mock_modbus_unit.read_events
+        if event.register_type == "coil"
+    }
+    if model in (5573, 55731):
+        assert (0, 5) in coil_reads
+        assert (8, 1) in coil_reads
+        assert all(
+            {5, 6, 7}.isdisjoint(range(address, address + count))
+            for address, count in coil_reads
+        )
+    else:
+        assert (0, 9) in coil_reads
+
+    # Even explicitly addressing the inactive placeholder sends no Modbus IO,
+    # including no global access-code write.
+    writes = []
+    mock_modbus_unit.on_write(writes.append)
+    mock_modbus_unit.read_events.clear()
+    await device.rk3.async_update()
+    with pytest.raises(AttributeError, match="not available"):
+        await device.rk3.write("valve_setpoint", 50)
+    with pytest.raises(AttributeError, match="not available"):
+        await device.rk3.async_write_datapoint("valve_setpoint", 50)
+    with pytest.raises((AttributeError, TrovisValueValidationError)):
+        await device.rk3.async_set_operating_mode(OperatingMode.DAY)
+    assert not mock_modbus_unit.read_events
+    assert not writes
