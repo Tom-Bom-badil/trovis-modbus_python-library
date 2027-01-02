@@ -222,6 +222,9 @@ TROVIS_5578 = ModelDefinition(
     + (sensor_variant("sf3", "fg3", "pulse_rate"),),
 )
 
+# TODO: EB 5578-E documents AF2/RüF4 at terminal 2 (possibly an
+# extension-module configuration). No verified Modbus register/assignment for
+# RüF4 yet; retain AF2 and revisit with measurements from a real installation.
 TROVIS_5578_E = ModelDefinition(
     model=ControllerModel.TROVIS_5578_E,
     control_circuits=3,

@@ -29,6 +29,7 @@ from .configurations.hydronic_systems import (
 from .configurations.sensor_variants import (
     SensorVariantResolution,
     SensorVariantStatus,
+    UnassignedSensorReading,
     resolve_sensor_variants,
 )
 from .configurations.settings import (
@@ -922,6 +923,7 @@ class Trovis557x:
             self.model_definition,
             self.functions,
             self.parameters,
+            self.configuration_definition,
         )
 
     @property
@@ -951,8 +953,92 @@ class Trovis557x:
         )
 
     @property
+    def unassigned_sensor_readings(self) -> tuple[UnassignedSensorReading, ...]:
+        """Expose detected measurements without assigning an unverified role."""
+        readings = []
+        for result in self.sensor_variant_resolution.variants:
+            keys = result.variant_sensor_keys
+            if len(keys) == 1 or result.status is SensorVariantStatus.INACTIVE:
+                continue
+            if result.selected_sensor_key in self.detected_sensors:
+                continue
+            by_register: dict[int, list[str]] = {}
+            candidates = (
+                result.candidate_sensor_keys
+                if result.status is SensorVariantStatus.UNRESOLVED
+                else keys
+            )
+            detected = tuple(
+                key
+                for key in keys
+                if key in self.detected_sensors and self.sensors.is_field_readable(key)
+            )
+            # If none of the remaining candidates was detected, the actual
+            # measurements contradict the selectors; retain them neutrally.
+            fields_to_show = (
+                tuple(key for key in candidates if key in detected) or detected
+            )
+            for key in fields_to_show:
+                metadata = self.sensors.require_metadata_for(key)
+                if metadata.maker_reference is not None:
+                    by_register.setdefault(metadata.maker_reference, []).append(key)
+            if set(keys) == {"vf2", "vf3", "vf4"}:
+                label = "VF?"
+            elif {"sf2", "rf2"} <= set(keys):
+                label = "SF/RF?"
+            else:
+                labels = {
+                    "analog_input_voltage": "AE",
+                    "analog_input_current": "AE",
+                    "pulse_rate": "IMP",
+                }
+                label = (
+                    "/".join(
+                        dict.fromkeys(labels.get(key, key.upper()) for key in keys)
+                    )
+                    + "?"
+                )
+            for register, fields in by_register.items():
+                # AE/FG and voltage/current may be aliases of the same word.
+                # Only a temperature-only register has an unambiguous unit.
+                unit = (
+                    "°C"
+                    if all(
+                        self.sensors.require_metadata_for(key).number is not None
+                        and self.sensors.require_metadata_for(key).number.unit == "°C"
+                        for key in fields
+                    )
+                    else None
+                )
+                readings.append(
+                    UnassignedSensorReading(
+                        fields[0], register, label, candidates, unit
+                    )
+                )
+        return tuple(readings)
+
+    def unassigned_sensor_value(
+        self, reading: UnassignedSensorReading
+    ) -> float | int | None:
+        """Return a cached temperature or the uninterpreted register word."""
+        if not self.sensors.is_field_readable(reading.field):
+            return None
+        value = getattr(self.sensors, reading.field)
+        if value is None or reading.unit is not None:
+            return value
+        descriptor = type(self.sensors).declared_fields[reading.field]
+        if descriptor.count != 1 or descriptor.scale_register is not None:
+            return None
+        # The existing one-word numeric sensor codecs are reversible. Do
+        # not perform another Modbus read, or assign a speculative unit.
+        words = descriptor.encode(value)
+        if len(words) == 1 and descriptor.decode(words) == value:
+            return words[0]
+        return None
+
+    @property
     def unresolved_detected_sensor_keys(self) -> frozenset[str]:
-        """Return detected role-specific views kept only for diagnostics."""
+        """Return detected views without a confirmed logical role."""
         return self.detected_sensors & frozenset(
             self.sensor_variant_resolution.unresolved_sensor_keys
         )

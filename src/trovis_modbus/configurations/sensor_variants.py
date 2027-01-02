@@ -10,6 +10,7 @@ from ..enums import ControllerModel
 from .trovis_models import ModelDefinition, SensorVariant
 
 if TYPE_CHECKING:
+    from .hydronic_systems import ConfigurationDefinition
     from .settings import Functions, Parameters
 
 
@@ -56,6 +57,17 @@ class ResolvedSensorVariant:
 
 
 @dataclass(frozen=True, slots=True)
+class UnassignedSensorReading:
+    """A detected register whose logical sensor role is not established."""
+
+    field: str
+    maker_reference: int
+    label: str
+    candidate_sensor_keys: tuple[str, ...]
+    unit: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class SensorVariantResolution:
     """Configuration-only sensor-variant result for one controller model."""
 
@@ -78,10 +90,9 @@ class SensorVariantResolution:
     def configured_sensor_keys(self) -> tuple[str, ...]:
         """Return fixed plus conclusively selected logical sensor keys.
 
-        Ambiguous multi-role variants are deliberately omitted. Their raw
-        descriptor values remain available for diagnostics, but none of their
-        role-specific keys is safe to expose as a normal entity until a
-        verified selector resolves the variant.
+        Ambiguous multi-role variants are deliberately omitted. Their
+        measurements may be exposed separately without assigning a role;
+        they must not be used in role-specific calculations.
         """
         configured = set(self.fixed_sensor_keys) | set(self.selected_sensor_keys)
         return tuple(key for key in self.sensor_keys if key in configured)
@@ -223,84 +234,136 @@ def _resolved_by_selector(
     )
 
 
-def _resolve_5573_variant(
+# Model-specific roles shown in the hydraulic diagrams of EB 5573/5573-1
+# (3.09) and EB 5575 (2.6x). These are positive role hints, NOT a whitelist
+# of connected sensors. Systems absent from these sets remain ambiguous.
+_VF2_SYSTEMS = {19, 30, 40, 41, 45, 100, 111, 112, 116, 119, 161, 162, 164, 166}
+_VF4_SYSTEMS = {11, 12, 16, 22}
+_RF2_SYSTEMS = {30, 40, 41, 45, 100, 161}
+_SF2_SYSTEMS = {12, 16, 22, 112, 116, 160, 161, 162, 163, 164, 166}
+_SF2_SELECTOR_SYSTEMS = {11, 12, 15, 16, 20, 21, 22, 41, 45, 111, 112, 115}
+_SF3_SYSTEMS = {
+    13,
+    14,
+    17,
+    18,
+    23,
+    24,
+    33,
+    34,
+    43,
+    103,
+    113,
+    114,
+    141,
+    142,
+    143,
+    163,
+    164,
+    166,
+}
+
+
+def _resolve_small_model_variant(
     model: ControllerModel,
     variant: SensorVariant,
     functions: Functions,
+    system: int | None,
 ) -> ResolvedSensorVariant | None:
-    """Resolve the documented 5573/5573-1 SF2/RF2 and VF2/VF3/VF4 roles."""
-    if model not in _TROVIS_5573_MODELS:
+    """Use the selected Anlage and only selectors documented for it."""
+    if model not in _SMALL_TWO_CIRCUIT_MODELS:
         return None
 
-    variant_keys = frozenset(variant.sensor_keys)
+    keys = set(variant.sensor_keys)
+    evidence: Evidence = (("system_code", system),)
+    roles: set[str] = set()
+    explicit: set[str] = set()
+    if {"sf2", "rf2"} <= keys:
+        sf2 = getattr(functions, "storage_sensor_2_enabled", None)
+        rf2 = getattr(functions, "heating_circuit_2_room_sensor_enabled", None)
+        evidence += (
+            ("storage_sensor_2_enabled", sf2),
+            ("heating_circuit_2_room_sensor_enabled", rf2),
+        )
+        sf2_systems = _SF2_SYSTEMS
+        rf2_systems = _RF2_SYSTEMS
+        sf2_selector_systems = _SF2_SELECTOR_SYSTEMS
+        if model == ControllerModel.TROVIS_5575:
+            sf2_systems = sf2_systems | {13, 23, 31, 32, 45}
+            rf2_systems = {30, 31, 32, 40, 41, 45, 100, 101}
+            sf2_selector_systems = sf2_selector_systems | {31, 32, 101}
+        elif model == ControllerModel.TROVIS_5573_1:
+            sf2_systems = sf2_systems | {13, 111}
+        if system in sf2_systems:
+            roles.add("sf2")
+        if system in rf2_systems:
+            roles.add("rf2")
+            if rf2 is True:
+                explicit.add("rf2")
+        if system in sf2_selector_systems and sf2 is True:
+            explicit.add("sf2")
+    elif keys == {"vf2", "vf3", "vf4"}:
+        vf2 = getattr(functions, "flow_sensor_2_enabled", None)
+        vf4 = getattr(functions, "flow_sensor_4_enabled", None)
+        evidence += (("flow_sensor_2_enabled", vf2), ("flow_sensor_4_enabled", vf4))
+        vf2_systems = _VF2_SYSTEMS
+        vf3_systems = {23}
+        vf4_selector_systems = _VF4_SYSTEMS
+        if model == ControllerModel.TROVIS_5575:
+            vf2_systems = vf2_systems | {31, 32, 101, 105}
+            vf3_systems = vf3_systems | {13}
+        else:
+            vf4_selector_systems = vf4_selector_systems | {19, 111, 112, 116, 119}
+        if system in vf2_systems:
+            roles.add("vf2")
+        if system in vf3_systems:
+            roles.add("vf3")
+        if system in _VF4_SYSTEMS:
+            roles.add("vf4")
+        # CL907 applies to Anlage 2.x; a false or unreadable value is
+        # not evidence for VF3 on other systems.
+        if system is not None and 20 <= system <= 29 and vf2 is True:
+            explicit.add("vf2")
+        if system in vf4_selector_systems and vf4 is True:
+            explicit.add("vf4")
+    else:
+        return None
 
-    if variant_keys == frozenset(("sf2", "rf2")):
-        sf2_enabled = getattr(functions, "storage_sensor_2_enabled", None)
-        evidence: Evidence = (("storage_sensor_2_enabled", sf2_enabled),)
-        if sf2_enabled is True:
-            return _resolved_by_selector(
-                variant,
-                "sf2",
-                "FB02 selects storage tank sensor SF2",
-                evidence,
-            )
-        if sf2_enabled is False:
-            return _resolved_by_selector(
-                variant,
-                "rf2",
-                "FB02 is inactive, selecting room sensor RF2",
-                evidence,
-            )
+    # Explicit, applicable selectors may disambiguate diagram alternatives.
+    # Contradictory evidence is not silently resolved by arbitrary priority.
+    if len(explicit) == 1 and (not roles or explicit <= roles):
+        selected = next(iter(explicit))
+    elif not explicit and len(roles) == 1:
+        selected = next(iter(roles))
+    else:
         return ResolvedSensorVariant(
             variant_sensor_keys=variant.sensor_keys,
             status=SensorVariantStatus.UNRESOLVED,
             selected_sensor_key=None,
-            candidate_sensor_keys=variant.sensor_keys,
-            reason="FB02 SF2 selector is not available",
+            candidate_sensor_keys=tuple(
+                key
+                for key in variant.sensor_keys
+                if key != "pulse_rate"
+                or getattr(functions, "pulse_input_enabled", None) is not False
+            ),
+            reason="Anlage and applicable selectors do not identify a unique role",
             evidence=evidence,
         )
-
-    if variant_keys == frozenset(("vf2", "vf3", "vf4")):
-        vf2_enabled = getattr(functions, "flow_sensor_2_enabled", None)
-        vf4_enabled = getattr(functions, "flow_sensor_4_enabled", None)
-        evidence = (
-            ("flow_sensor_2_enabled", vf2_enabled),
-            ("flow_sensor_4_enabled", vf4_enabled),
-        )
-        if vf2_enabled is True:
-            selected = "vf2"
-        elif vf4_enabled is True:
-            selected = "vf4"
-        elif vf2_enabled is False and vf4_enabled is False:
-            selected = "vf3"
-        else:
-            return ResolvedSensorVariant(
-                variant_sensor_keys=variant.sensor_keys,
-                status=SensorVariantStatus.UNRESOLVED,
-                selected_sensor_key=None,
-                candidate_sensor_keys=variant.sensor_keys,
-                reason="VF2/VF4 selectors are not both available",
-                evidence=evidence,
-            )
-        return _resolved_by_selector(
-            variant,
-            selected,
-            f"VF2/VF4 function selectors resolve the input as {selected}",
-            evidence,
-        )
-
-    return None
+    return _resolved_by_selector(
+        variant,
+        selected,
+        f"Anlage and applicable selectors identify {selected}",
+        evidence,
+    )
 
 
 def _resolve_variant(
     model: ControllerModel,
     variant: SensorVariant,
     functions: Functions,
+    system: int | None,
 ) -> ResolvedSensorVariant:
     """Resolve one model-defined sensor variant from documented selectors."""
-    selected_5573_variant = _resolve_5573_variant(model, variant, functions)
-    if selected_5573_variant is not None:
-        return selected_5573_variant
 
     pulse_enabled = None
     pulse_evidence: Evidence = ()
@@ -314,6 +377,10 @@ def _resolve_variant(
                 "FB10 enables flow or power limitation through pulse input",
                 pulse_evidence,
             )
+
+    small_variant = _resolve_small_model_variant(model, variant, functions, system)
+    if small_variant is not None:
+        return small_variant
 
     input_number = _input_number_for(model, variant)
     if input_number is None:
@@ -335,6 +402,25 @@ def _resolve_variant(
             candidate_sensor_keys=(),
             reason=f"CO8 input {input_number} is configured as a binary input",
             evidence=evidence,
+        )
+    # F25 selects the optional buffer-bottom SF3, not every use of
+    # SF3. The model-specific hydraulic diagrams also show SF3 in solar
+    # and storage/buffer systems with F25 inactive or unavailable.
+    sf3_systems = _SF3_SYSTEMS
+    if model != ControllerModel.TROVIS_5576:
+        sf3_systems = sf3_systems | {150, 151, 152, 153, 154, 155, 167}
+    if model == ControllerModel.TROVIS_5578_E:
+        sf3_systems = sf3_systems | {271, 278}
+    if (
+        "sf3" in variant.sensor_keys
+        and system in sf3_systems
+        and getattr(functions, "analog_setpoint_correction_enabled", None) is not True
+    ):
+        return _resolved_by_selector(
+            variant,
+            "sf3",
+            "Selected Anlage documents SF3",
+            evidence + (("system_code", system),),
         )
     if binary_mode is None:
         return ResolvedSensorVariant(
@@ -420,6 +506,7 @@ def resolve_sensor_variants(
     model: ModelDefinition,
     functions: Functions,
     parameters: Parameters,
+    configuration: ConfigurationDefinition | None = None,
 ) -> SensorVariantResolution:
     """Resolve documented variants without guessing from values or model quirks.
 
@@ -428,8 +515,13 @@ def resolve_sensor_variants(
     never used to guess a logical role.
     """
     del parameters
+    system = (
+        configuration.code
+        if configuration is not None and configuration.supports_model(model.model)
+        else None
+    )
     results = tuple(
-        _resolve_variant(model.model, variant, functions)
+        _resolve_variant(model.model, variant, functions, system)
         for variant in model.sensor_variants
     )
     return SensorVariantResolution(
