@@ -55,8 +55,13 @@ def test_other_models_keep_circuit_flags(
     mock_modbus_unit: MockModbusUnit, model: int
 ) -> None:
     device = Trovis557x(mock_modbus_unit, model=model, firmware_reference=263)
-    _, ranges = ranges_for_model(model)
-    assert is_span_readable(0, 9, ranges)
+    ranges = device.controller.coil_ranges
+    if model in (5575, 5576):
+        assert is_span_readable(0, 6, ranges)
+        assert not is_span_readable(6, 1, ranges)
+        assert is_span_readable(7, 2, ranges)
+    else:
+        assert is_span_readable(0, 9, ranges)
     assert not device.controller.is_field_readable("manual_active")
     for address, component in enumerate(
         (device.rk1, device.rk2, device.rk3, device.rk4), start=4

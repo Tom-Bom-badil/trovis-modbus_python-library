@@ -300,7 +300,11 @@ def ranges_for_model(
     tuple[tuple[int, int], ...],
     tuple[tuple[int, int], ...],
 ]:
-    """Return register and coil ranges for a TROVIS model."""
+    """Return coarse model ranges before device-level availability filtering.
+
+    Trovis557x removes coils belonging exclusively to absent control circuits
+    from these ranges before constructing the actual pooled read plan.
+    """
     if model in {5573, 55731}:
         return REGISTER_RANGES_2_RK, COIL_RANGES_5573_55731
     if model in {5575, 5576}:

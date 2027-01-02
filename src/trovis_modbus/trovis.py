@@ -71,6 +71,8 @@ from .utils import TrovisIdentity, async_read_identity
 if TYPE_CHECKING:
     from modbus_connection import ModbusUnit
 
+    from .data_model import TrovisComponent
+
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -139,6 +141,18 @@ def _union_readable_ranges(
                 break
         result.extend(missing)
     return tuple(sorted(result))
+
+
+def _coil_addresses(component: TrovisComponent, field_names: Iterable[str]) -> set[int]:
+    """Resolve all PDU addresses occupied by the selected coil descriptors."""
+    return {
+        address
+        for name in field_names
+        if (descriptor := component._bit_fields.get(name)) is not None
+        and descriptor.space == "coil"
+        for start in (component._address(descriptor),)
+        for address in range(start, start + descriptor.count)
+    }
 
 
 @dataclass(frozen=True)
@@ -225,10 +239,54 @@ class Trovis557x:
         self.wmz3 = HeatMeter(unit, index=3)
         self._writing_enabled = False
 
+        components = (
+            ("info", self.info),
+            ("controller", self.controller),
+            ("clock", self.clock),
+            ("functions", self.functions),
+            ("parameters", self.parameters),
+            ("sensors", self.sensors),
+            ("rk1", self.rk1),
+            ("rk2", self.rk2),
+            ("rk3", self.rk3),
+            ("rk4", self.rk4),
+            ("buffer_tank", self.buffer_tank),
+            ("solar", self.solar),
+            ("wmz1", self.wmz1),
+            ("wmz2", self.wmz2),
+            ("wmz3", self.wmz3),
+        )
+        circuit_count = control_circuit_count(model)
+        absent_circuits = {f"rk{index}" for index in range(circuit_count + 1, 4)}
+        absent_function_prefixes = tuple(
+            f"heating_circuit_{index}_" for index in range(circuit_count + 1, 4)
+        )
+
+        def absent_function_fields() -> frozenset[str]:
+            return frozenset(
+                field
+                for field in self.functions._bit_fields
+                if field.startswith(absent_function_prefixes)
+            )
+
+        def absent_circuit_coils() -> set[int]:
+            addresses = _coil_addresses(self.functions, absent_function_fields())
+            for name, component in components:
+                if name in absent_circuits:
+                    addresses.update(_coil_addresses(component, component._bit_fields))
+            return addresses
+
+        # Capture the nominal addresses before overrides as well as relocated
+        # addresses afterwards. An inactive circuit must not be read even as
+        # padding within a block of otherwise valid coils.
+        unavailable_coils = absent_circuit_coils()
+
         # Apply instance-local model and firmware field declarations BEFORE
         # calculating readable ranges and caching the pooled plan, even when
         # the firmware identity is unknown.
         added_ranges = apply_overrides(self, firmware_reference)
+        unavailable_coils.update(absent_circuit_coils())
+        unavailable_function_fields = absent_function_fields()
         default_register_ranges, default_coil_ranges = ranges_for_model(model)
         active_names = {
             "info",
@@ -237,12 +295,38 @@ class Trovis557x:
             "functions",
             "parameters",
             "sensors",
-            *(f"rk{index}" for index in range(1, control_circuit_count(model) + 1)),
+            *(f"rk{index}" for index in range(1, circuit_count + 1)),
             "rk4",
             "buffer_tank",
             "solar",
             *(f"wmz{index}" for index in self.heat_meter_indices),
         }
+        # An address can be shared or reassigned by the model/firmware. Keep
+        # any complete span used by a supported, effective active descriptor.
+        active_coils: set[int] = set()
+        for name, component in components:
+            if name not in active_names:
+                continue
+            explicit = self.override_address_fields.get(name, frozenset())
+            fields = (
+                field
+                for field, descriptor in component._bit_fields.items()
+                if not (name == "functions" and field in unavailable_function_fields)
+                and (
+                    field in explicit
+                    or is_span_readable(
+                        component._address(descriptor),
+                        descriptor.count,
+                        default_coil_ranges,
+                    )
+                )
+            )
+            active_coils.update(_coil_addresses(component, fields))
+
+        # Model exclusions are internal read boundaries, not persisted user or
+        # automatic exclusions. Apply them after widening ranges for overrides.
+        excluded_coils = self.excluded_coils | (unavailable_coils - active_coils)
+
         # All members of one ComponentGroup must declare matching readable
         # ranges; conflicting per-component declarations would be rejected by
         # modbus-connection.model.  Expand that common map by *only* the exact
@@ -271,31 +355,13 @@ class Trovis557x:
                 default_coil_ranges,
                 ((low, high) for space, low, high in active_spans if space == "coil"),
             ),
-            self.excluded_coils,
+            excluded_coils,
         )
         base_registers = ranges_excluding_addresses(
             default_register_ranges, self.excluded_registers
         )
-        base_coils = ranges_excluding_addresses(
-            default_coil_ranges, self.excluded_coils
-        )
-        for name, component in (
-            ("info", self.info),
-            ("controller", self.controller),
-            ("clock", self.clock),
-            ("functions", self.functions),
-            ("parameters", self.parameters),
-            ("sensors", self.sensors),
-            ("rk1", self.rk1),
-            ("rk2", self.rk2),
-            ("rk3", self.rk3),
-            ("rk4", self.rk4),
-            ("buffer_tank", self.buffer_tank),
-            ("solar", self.solar),
-            ("wmz1", self.wmz1),
-            ("wmz2", self.wmz2),
-            ("wmz3", self.wmz3),
-        ):
+        base_coils = ranges_excluding_addresses(default_coil_ranges, excluded_coils)
+        for name, component in components:
             if name not in active_names:
                 # Keep inactive Rk and WMZ objects as API-compatible placeholders.
                 # A readable model address does not establish that the subsystem
@@ -319,7 +385,10 @@ class Trovis557x:
                 )
             )
             component.configure_readable_ranges(registers, coils)
-            component.configure_readable_fields(base_fields | explicit)
+            fields = base_fields | explicit
+            if name == "functions":
+                fields -= unavailable_function_fields
+            component.configure_readable_fields(fields)
 
         # Ranges describe address availability. ModelDefinition additionally
         # limits logical sensor views that may share one readable register.
@@ -328,7 +397,7 @@ class Trovis557x:
             self.rk1,
             self.rk2,
             self.rk3,
-        )[: control_circuit_count(model)]
+        )[:circuit_count]
 
         self._group = ComponentGroup(unit, self.components)
 
