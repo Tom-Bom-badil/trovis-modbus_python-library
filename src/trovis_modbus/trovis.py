@@ -284,7 +284,8 @@ class Trovis557x:
         # Apply instance-local model and firmware field declarations BEFORE
         # calculating readable ranges and caching the pooled plan, even when
         # the firmware identity is unknown.
-        added_ranges = apply_overrides(self, firmware_reference)
+        added_ranges, override_coils = apply_overrides(self, firmware_reference)
+        unavailable_coils.update(override_coils)
         unavailable_coils.update(absent_circuit_coils())
         unavailable_function_fields = absent_function_fields()
         default_register_ranges, default_coil_ranges = ranges_for_model(model)
@@ -304,24 +305,27 @@ class Trovis557x:
         # An address can be shared or reassigned by the model/firmware. Keep
         # any complete span used by a supported, effective active descriptor.
         active_coils: set[int] = set()
-        for name, component in components:
-            if name not in active_names:
-                continue
-            explicit = self.override_address_fields.get(name, frozenset())
-            fields = (
-                field
-                for field, descriptor in component._bit_fields.items()
-                if not (name == "functions" and field in unavailable_function_fields)
-                and (
-                    field in explicit
-                    or is_span_readable(
-                        component._address(descriptor),
-                        descriptor.count,
-                        default_coil_ranges,
+        if unavailable_coils:
+            for name, component in components:
+                if name not in active_names:
+                    continue
+                explicit = self.override_address_fields.get(name, frozenset())
+                fields = (
+                    field
+                    for field, descriptor in component._bit_fields.items()
+                    if not (
+                        name == "functions" and field in unavailable_function_fields
+                    )
+                    and (
+                        field in explicit
+                        or is_span_readable(
+                            component._address(descriptor),
+                            descriptor.count,
+                            default_coil_ranges,
+                        )
                     )
                 )
-            )
-            active_coils.update(_coil_addresses(component, fields))
+                active_coils.update(_coil_addresses(component, fields))
 
         # Model exclusions are internal read boundaries, not persisted user or
         # automatic exclusions. Apply them after widening ranges for overrides.

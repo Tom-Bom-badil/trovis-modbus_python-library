@@ -2,8 +2,11 @@
 
 Only put actual override definitions in this file.  Field cloning, metadata,
 validation, address-span handling and installation live in ``data_model.py``.
-An override ``None`` removes a field; a dictionary adjusts named properties;
-a complete descriptor replaces or adds a field.  Factory arguments use SAMSON
+An override ``None`` removes a field without declaring its physical address
+unreadable; ``OverrideAction.EXCLUDE_COIL`` removes a coil and excludes its
+address from polling unless an active field still needs it. A dictionary adjusts
+named properties; a complete descriptor replaces or adds a field. Factory
+arguments use SAMSON
 one-based HR/CL references, while partial address overrides use zero-based PDU
 addresses (the same convention as the framework's field descriptors).
 
@@ -38,7 +41,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from ..data_model import coil
+from ..data_model import OverrideAction, coil
 from .address_ranges import control_circuit_count
 from .settings import LEGACY_SHARED_AF1_MODELS, WEATHER_COMPENSATION_FIRMWARE
 
@@ -54,10 +57,11 @@ def get_overrides(model: int, firmware: int | None) -> Mapping[str, Any]:
     # === start override definition ====================================
 
     # 5573 / 5573-1: one common manual-mode flag instead of per-circuit
-    # flags. CL6..8 are kept out of the model's readable address ranges.
+    # flags. The shared CL5 remains readable via the controller field below;
+    # the other nominal manual-mode addresses are excluded by the read planner.
     if model in (5573, 55731):
-        overrides["rk*.manual_active"] = None
-        overrides["rk4.manual_active"] = None
+        overrides["rk*.manual_active"] = OverrideAction.EXCLUDE_COIL
+        overrides["rk4.manual_active"] = OverrideAction.EXCLUDE_COIL
         overrides["controller.manual_active"] = coil(
             5,
             maker_key="Status_Hand",

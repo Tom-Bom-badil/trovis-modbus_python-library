@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import pytest
+from modbus_connection import ModbusTimeoutError
 from modbus_connection.mock import MockModbusUnit
 
 from trovis_modbus import Trovis557x
 from trovis_modbus.configurations.address_ranges import (
+    COIL_RANGES_2_RK,
     is_span_readable,
     ranges_for_model,
 )
@@ -15,7 +17,7 @@ from .conftest import COILS, HOLDING
 
 
 @pytest.mark.parametrize("model", (5573, 55731))
-@pytest.mark.parametrize("firmware", (None, 212, 263))
+@pytest.mark.parametrize("firmware", (None, 190, 212, 263))
 async def test_common_manual_mode(
     mock_modbus_unit: MockModbusUnit, model: int, firmware: int | None
 ) -> None:
@@ -25,8 +27,17 @@ async def test_common_manual_mode(
     mock_modbus_unit.coil[8] = True
 
     device = Trovis557x(mock_modbus_unit, model=model, firmware_reference=firmware)
-    _, ranges = ranges_for_model(model)
-    assert ranges[:2] == ((0, 4), (8, 8))
+    # The coarse base profile has no hand-mode special case; the effective
+    # gaps are derived from the explicit coil overrides.
+    assert ranges_for_model(model)[1] is COIL_RANGES_2_RK
+    assert device.controller.coil_ranges[:2] == ((0, 4), (8, 8))
+    assert not device.excluded_coils
+    for address in (5, 6, 7):
+        mock_modbus_unit.fail_read(
+            address,
+            ModbusTimeoutError("Unsupported manual status"),
+            register_type="coil",
+        )
     assert device.controller.is_field_readable("manual_active")
     assert device.controller.resolved_fields["manual_active"].address == 4
     assert device.controller.require_metadata_for("manual_active").maker_reference == 5

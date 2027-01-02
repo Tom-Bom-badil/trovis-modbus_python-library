@@ -12,7 +12,6 @@ from trovis_modbus.configurations import overrides
 from trovis_modbus.configurations.address_ranges import (
     COIL_RANGES_2_RK,
     COIL_RANGES_3_RK,
-    COIL_RANGES_5573_55731,
     COIL_RANGES_5575_5576,
     REGISTER_RANGES_3_RK,
     control_circuit_count,
@@ -69,8 +68,8 @@ def test_5575_5576_add_room_panel_coils_without_widening_5573_ranges() -> None:
     assert not is_span_readable(cl704, 1, COIL_RANGES_2_RK)
     assert is_span_readable(cl703, 1, COIL_RANGES_5575_5576)
     assert is_span_readable(cl704, 1, COIL_RANGES_5575_5576)
-    assert ranges_for_model(5573)[1] is COIL_RANGES_5573_55731
-    assert ranges_for_model(55731)[1] is COIL_RANGES_5573_55731
+    assert ranges_for_model(5573)[1] is COIL_RANGES_2_RK
+    assert ranges_for_model(55731)[1] is COIL_RANGES_2_RK
     assert ranges_for_model(5575)[1] is COIL_RANGES_5575_5576
     assert ranges_for_model(5576)[1] is COIL_RANGES_5575_5576
 

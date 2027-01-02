@@ -8,7 +8,7 @@ import datetime
 import logging
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
-from enum import IntEnum
+from enum import Enum, IntEnum
 from time import monotonic
 from typing import Any
 
@@ -2004,8 +2004,15 @@ class TrovisComponent(Component):
 
 # --- Per-device firmware/model descriptor overrides -----------------------
 
+
+class OverrideAction(Enum):
+    """Explicit physical availability override, beyond field removal alone."""
+
+    EXCLUDE_COIL = "exclude_coil"
+
+
 FieldDescriptor = RegisterField[Any] | CoilField
-OverrideValue = None | Mapping[str, Any] | FieldDescriptor
+OverrideValue = None | Mapping[str, Any] | FieldDescriptor | OverrideAction
 OverrideMap = Mapping[str, OverrideValue]
 
 _COMPONENTS = frozenset(
@@ -2187,13 +2194,15 @@ def _instance_metadata(self: TrovisComponent, field: str):
 
 def apply_overrides(
     device: Any, firmware: int | None
-) -> dict[str, tuple[tuple[str, int, int], ...]]:
-    """Apply rules before read-plan creation, returning additional approved spans.
+) -> tuple[dict[str, tuple[tuple[str, int, int], ...]], set[int]]:
+    """Apply rules before read-plan creation, returning spans and excluded coils.
 
     A firmware value of None permits model-only overrides.
     Per-component spans are ``(space, low, high)`` in zero-based coordinates.
     They allow an explicit added/replaced field beyond the ordinary model
     ranges, without making unrelated fields on other components readable.
+    Explicit physical coil exclusions are returned as zero-based candidates;
+    the caller preserves any addresses still used by effective active fields.
     """
     if firmware is not None and (
         isinstance(firmware, bool) or not isinstance(firmware, int) or firmware <= 0
@@ -2207,6 +2216,7 @@ def apply_overrides(
     extra: dict[str, tuple[tuple[str, int, int], ...]] = {}
     added: dict[str, frozenset[str]] = {}
     address_fields: dict[str, frozenset[str]] = {}
+    excluded_coils: set[int] = set()
     for name, overrides in rules.items():
         component = getattr(device, name)
         base_type = type(component)
@@ -2218,9 +2228,16 @@ def apply_overrides(
         explicitly_relocated: set[str] = set()
         for field_name, override in overrides.items():
             previous = original.get(field_name)
-            if override is None:
+            if override is None or override is OverrideAction.EXCLUDE_COIL:
                 if previous is None:
                     raise ValueError(f"Cannot remove unknown field {name}.{field_name}")
+                if override is OverrideAction.EXCLUDE_COIL:
+                    if not isinstance(previous, CoilField) or previous.space != "coil":
+                        raise ValueError(
+                            f"Cannot exclude non-coil field {name}.{field_name}"
+                        )
+                    start = component._address(previous)
+                    excluded_coils.update(range(start, start + previous.count))
                 removed.add(field_name)
                 continue
             if isinstance(override, Mapping):
@@ -2299,7 +2316,11 @@ def apply_overrides(
                     for existing_name, existing in original.items():
                         if existing_name == field_name or (
                             existing_name in overrides
-                            and overrides[existing_name] is None
+                            and (
+                                overrides[existing_name] is None
+                                or overrides[existing_name]
+                                is OverrideAction.EXCLUDE_COIL
+                            )
                         ):
                             continue
                         if isinstance(existing, RegisterField) != isinstance(
@@ -2359,4 +2380,4 @@ def apply_overrides(
         extra[name] = tuple(expanded)
     device.added_override_fields = added
     device.override_address_fields = address_fields
-    return extra
+    return extra, excluded_coils

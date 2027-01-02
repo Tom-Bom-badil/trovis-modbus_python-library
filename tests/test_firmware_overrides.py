@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import pytest
+from modbus_connection import ModbusTimeoutError
 from modbus_connection.mock import MockModbusUnit
 
 from trovis_modbus import Trovis557x
 from trovis_modbus.configurations import overrides
-from trovis_modbus.data_model import coil, gauge, integer
+from trovis_modbus.configurations.address_ranges import is_span_readable
+from trovis_modbus.data_model import OverrideAction, coil, gauge, integer
 from trovis_modbus.exceptions import TrovisValueValidationError
 from trovis_modbus.subsystems.circuit_heating import HeatingCircuit
 from trovis_modbus.trovis import _union_readable_ranges
+
+from .conftest import COILS, HOLDING
 
 
 def test_preserve_existing_model_range_boundaries() -> None:
@@ -115,6 +119,8 @@ def test_reject_unknown_colliding_or_unsafe_rules(
         {"controller.added_writable": integer(49941, writable=True)},
         {"controller.duplicate_address": integer(40103, description="Collision")},
         {"controller.summer_days_on": {"unknown_property": 7}},
+        {"controller.summer_days_on": OverrideAction.EXCLUDE_COIL},
+        {"controller.missing_field": OverrideAction.EXCLUDE_COIL},
     )
     for rule_set in examples:
         monkeypatch.setattr(
@@ -169,3 +175,48 @@ def test_co5_f05_and_f06_share_delay_override_from_firmware_251(
 
     # Per-instance definitions must not leak into another firmware's metadata.
     assert old.controller.require_metadata_for(key).number.min_value == 1
+
+
+@pytest.mark.parametrize("reuse_address", (False, True))
+async def test_explicit_coil_exclusion_override(
+    mock_modbus_unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+    reuse_address: bool,
+) -> None:
+    """Differentiate physical exclusions from hidden fields; preserve aliases."""
+
+    def rules(_model, _firmware):
+        overrides = {
+            "rk2.manual_active": OverrideAction.EXCLUDE_COIL,
+            "rk3.manual_active": None,
+        }
+        if reuse_address:
+            # Even a new descriptor in the same component may reuse the
+            # address of the explicitly removed field.
+            overrides["rk2.manual_alias"] = coil(6, description="Active reuse")
+        return overrides
+
+    monkeypatch.setattr(overrides, "get_overrides", rules)
+    mock_modbus_unit.holding.update(HOLDING | {0: 5579, 2: 263})
+    mock_modbus_unit.coil.update(COILS | {5: True})
+    device = Trovis557x(mock_modbus_unit, model=5579, firmware_reference=263)
+
+    assert not device.rk2.is_field_readable("manual_active")
+    assert not device.rk3.is_field_readable("manual_active")
+    assert is_span_readable(5, 1, device.controller.coil_ranges) == reuse_address
+    assert is_span_readable(6, 1, device.controller.coil_ranges)
+    assert not device.excluded_coils
+    if not reuse_address:
+        mock_modbus_unit.fail_read(
+            5, ModbusTimeoutError("Unavailable coil"), register_type="coil"
+        )
+
+    await device.async_update()
+    if reuse_address:
+        assert device.rk2.manual_alias is True
+    else:
+        assert all(
+            5 not in range(event.address, event.address + event.count)
+            for event in mock_modbus_unit.read_events
+            if event.register_type == "coil"
+        )
