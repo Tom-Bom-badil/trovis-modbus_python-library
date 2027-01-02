@@ -79,6 +79,59 @@ Depending on the controller model and its configuration, `trovis-modbus` provide
 
 The exact datapoints exposed for a controller therefore reflect the capabilities and configuration of the actual installation rather than a static model-wide register list.
 
+## Weekly programs
+
+Read [weekly programs](https://github.com/Tom-Bom-badil/samson_trovis_557x/wiki/Zeitsteuerungsprogramme)
+on demand with firmware newer than 1.85. Regular updates skip these registers.
+
+```python
+device = await Trovis557x.async_create(unit)
+await device.async_read_system_code()
+for key in device.weekly_program_keys:
+    program = await device.async_read_weekly_program(key)
+    print(key, program.hours, program.days["monday"])
+```
+
+Keys follow the heating slots (`rk1`, `rk2`, `rk3`), hot water (`dhw`) and
+circulation (`zp`) in a recognized model and system configuration. Excluding
+one register skips its entire program. Each query uses three FC03 reads of
+14 words. A concurrent edit can change the schedule between reads.
+
+`hours` counts scheduled time over the week. Each day lists local 15-minute
+resolution windows with an exclusive end, such as `06:00-08:15` or
+`22:00-24:00`. Holidays and manual overrides may change actual operation.
+
+To replace one day, pass the **unchanged** snapshot that the user edited
+against. Writing must already be enabled. For example, in a serialized
+write session with an eligible heating circuit:
+
+```python
+original = await device.async_read_weekly_program("rk1")
+updated = await device.async_write_weekly_program_day(
+    "rk1", "monday", ["06:00-22:00"], expected=original, access_code=access_code
+)
+```
+
+Use lowercase English weekday names and up to three ordered windows with
+gaps. Split overnight windows across days. Only an end may be `24:00`.
+An empty list clears the day's scheduled periods.
+
+A fresh read rejects a stale snapshot. Unchanged days skip access refresh
+and writing. A change first checks the model, system code and firmware
+against HR40001–40003. Excluding these registers or HR40145 prevents edits.
+The library refreshes access, calls the six-word FC16 writer once for the day
+and verifies the entire week, including after a lost response, pending
+acknowledgement or gateway target timeout. It never rolls the day back.
+
+The default writer is the unit's `write_registers`. A driver may still
+retry internally, for example on a device-busy response. In that case pass
+`write_once=` with a non-retrying async writer for the same unit, accepting
+a zero-based address and a list of words. A synchronous `check_ready`
+callback may raise to stop the edit before an access refresh or day write.
+It cannot retract a request already handed to the driver.
+After a verification error, read the controller again before editing.
+The operation is not atomic against edits at the controller.
+
 ## Heat meters
 
 The read-only `HeatMeter` component covers HR46500 through HR46522 for meter 1.
